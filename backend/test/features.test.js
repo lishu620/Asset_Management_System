@@ -1,0 +1,418 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import { loadConfig } from '../src/config.js';
+import { buildKnex, initDb } from '../src/db/index.js';
+import { createStorage } from '../src/services/storage.js';
+import { createApp } from '../src/app.js';
+import { importAssets } from '../src/services/importService.js';
+import { importAreaLocations } from '../src/services/areaLocationExcel.js';
+
+let ctx;
+
+async function setup() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asset-feature-test-'));
+  const config = loadConfig({
+    nodeEnv: 'test',
+    isProd: false,
+    logLevel: 'silent',
+    dbClient: 'sqlite',
+    sqliteFile: path.join(dir, 'test.sqlite'),
+    storageDriver: 'local',
+    localStorageDir: path.join(dir, 'uploads'),
+    jwtSecret: 'vitest-feature-secret-123456',
+    adminUsername: 'admin',
+    adminPassword: 'Admin@123456',
+    operatorUsername: 'operator',
+    operatorPassword: 'Operator@123456',
+    publicRateLimit: 10000,
+    loginRateLimit: 1000,
+  });
+  const db = buildKnex(config);
+  await initDb(db, config, { info: () => {}, warn: () => {} });
+  const storage = createStorage(config, { info: () => {}, warn: () => {}, error: () => {} });
+  await storage.ensureReady();
+  const app = await createApp({ config, db, storage, logger: false });
+  await app.ready();
+  ctx = { dir, config, db, storage, app };
+  return ctx;
+}
+
+async function call(method, url, { token, payload } = {}) {
+  const response = await ctx.app.inject({
+    method, url, payload,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+  let body = response.body;
+  if ((response.headers['content-type'] || '').includes('json')) {
+    try { body = JSON.parse(response.body); } catch { /* ignore */ }
+  }
+  return { status: response.statusCode, body, headers: response.headers, raw: response.rawPayload };
+}
+
+async function login(username, password) {
+  const res = await call('POST', '/api/auth/login', { payload: { username, password } });
+  if (res.status !== 200) throw new Error(`login failed: ${res.body?.error?.message}`);
+  return res.body.data;
+}
+
+async function firstPrefixId() {
+  const row = await ctx.db('prefixes').where({ is_active: true }).first();
+  return Number(row.id);
+}
+
+async function createAsset(token, payload = {}) {
+  const res = await call('POST', '/api/admin/assets', {
+    token,
+    payload: {
+      mode: 'auto',
+      prefixId: await firstPrefixId(),
+      name: `测试资产-${Math.random().toString(36).slice(2, 8)}`,
+      typeId: 1,
+      statusId: 1,
+      ...payload,
+    },
+  });
+  if (res.status !== 201) throw new Error(`create asset failed ${res.status}: ${res.body?.error?.message}`);
+  return res.body.data;
+}
+
+beforeEach(async () => {
+  await setup();
+});
+
+afterEach(async () => {
+  try { await ctx.app.close(); } catch { /* ignore */ }
+  try { await ctx.db.destroy(); } catch { /* ignore */ }
+  try { fs.rmSync(ctx.dir, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
+describe('可扩展编号前缀', () => {
+  it('支持 BG-DN- 前缀、只填后缀、自动流水衔接', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const prefix = await call('POST', '/api/admin/prefixes', {
+      token,
+      payload: { prefix: 'bg-dn-', name: '办公电脑', padWidth: 4, nextSeq: 44, isActive: true },
+    });
+    expect(prefix.status).toBe(201);
+    expect(prefix.body.data.prefix).toBe('BG-DN-');
+    const prefixId = prefix.body.data.id;
+
+    const bySuffix = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'suffix', prefixId, internalCodeSuffix: '44',
+        name: '后缀编号资产', typeId: 1, statusId: 1,
+      },
+    });
+    expect(bySuffix.status).toBe(201);
+    expect(bySuffix.body.data.internalCode).toBe('BG-DN-0044');
+
+    const autoNext = await createAsset(token, { name: '自动编号衔接', prefixId });
+    expect(autoNext.internalCode).toBe('BG-DN-0045');
+
+    const duplicate = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'manual', internalCode: 'bg-dn-0044',
+        name: '重复编号', typeId: 1, statusId: 1,
+      },
+    });
+    expect(duplicate.status).toBe(409);
+
+    const deletePrefix = await call('DELETE', `/api/admin/prefixes/${prefixId}`, { token });
+    expect(deletePrefix.status).toBe(409);
+  });
+});
+
+describe('可扩展资产类型', () => {
+  it('可新增、停用、删除；停用后不能新建但可编辑已有资产', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const created = await call('POST', '/api/admin/asset-types', {
+      token, payload: { name: '网络设备', sortOrder: 60 },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.data.isActive).toBe(true);
+    expect(created.body.data.code).toMatch(/^TYPE\d+$/);
+    const typeId = created.body.data.id;
+
+    const asset = await createAsset(token, { name: '核心交换机', typeId });
+    expect(asset.type.name).toBe('网络设备');
+
+    await call('PATCH', `/api/admin/asset-types/${typeId}`, { token, payload: { isActive: false } });
+    const disabledCreate = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'auto', prefixId: await firstPrefixId(),
+        name: '停用类型新资产', typeId, statusId: 1,
+      },
+    });
+    expect(disabledCreate.status).toBe(400);
+
+    const editExisting = await call('PATCH', `/api/admin/assets/${asset.id}`, {
+      token, payload: { typeId, name: '核心交换机-改名' },
+    });
+    expect(editExisting.status).toBe(200);
+    expect(editExisting.body.data.type.name).toBe('网络设备');
+
+    expect((await call('DELETE', `/api/admin/asset-types/${typeId}`, { token })).status).toBe(409);
+
+    const unused = await call('POST', '/api/admin/asset-types', { token, payload: { name: '临时类型' } });
+    expect((await call('DELETE', `/api/admin/asset-types/${unused.body.data.id}`, { token })).status).toBe(200);
+
+    const meta = await call('GET', '/api/public/meta');
+    expect(meta.body.data.assetTypes.find((type) => type.id === typeId).isActive).toBe(false);
+  });
+});
+
+describe('位置归属区域', () => {
+  it('位置必须属于区域，资产区域/位置必须一致，删除受引用保护', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const areaA = await call('POST', '/api/admin/areas', { token, payload: { name: '生物分析中心' } });
+    const areaB = await call('POST', '/api/admin/areas', { token, payload: { name: '北区厂房' } });
+    const areaAId = areaA.body.data.id;
+    const areaBId = areaB.body.data.id;
+
+    expect((await call('POST', '/api/admin/locations', {
+      token, payload: { name: '2002室' },
+    })).status).toBe(400);
+
+    const locA = await call('POST', '/api/admin/locations', {
+      token, payload: { name: '2002室', areaId: areaAId },
+    });
+    expect(locA.status).toBe(201);
+    expect(locA.body.data.areaId).toBe(areaAId);
+
+    expect((await call('POST', '/api/admin/locations', {
+      token, payload: { name: '2002室', areaId: areaAId },
+    })).status).toBe(409);
+
+    const sameNameOtherArea = await call('POST', '/api/admin/locations', {
+      token, payload: { name: '2002室', areaId: areaBId },
+    });
+    expect(sameNameOtherArea.status).toBe(201);
+
+    const valid = await createAsset(token, {
+      name: '生物分析中心主机', areaId: areaAId, locationId: locA.body.data.id,
+    });
+    expect(valid.area.name).toBe('生物分析中心');
+    expect(valid.location.name).toBe('2002室');
+
+    const mismatch = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'auto', prefixId: await firstPrefixId(), name: '错位资产',
+        typeId: 1, statusId: 1, areaId: areaBId, locationId: locA.body.data.id,
+      },
+    });
+    expect(mismatch.status).toBe(400);
+
+    const locationWithoutArea = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'auto', prefixId: await firstPrefixId(), name: '无区域位置',
+        typeId: 1, statusId: 1, locationId: locA.body.data.id,
+      },
+    });
+    expect(locationWithoutArea.status).toBe(400);
+
+    expect((await call('DELETE', `/api/admin/locations/${locA.body.data.id}`, { token })).status).toBe(409);
+    expect((await call('DELETE', `/api/admin/areas/${areaAId}`, { token })).status).toBe(409);
+
+    expect((await call('PATCH', `/api/admin/locations/${locA.body.data.id}`, {
+      token, payload: { areaId: areaBId },
+    })).status).toBe(409);
+
+    const groupMismatch = await call('POST', '/api/admin/groups', {
+      token, payload: { name: '错位资产组', areaId: areaBId, locationId: locA.body.data.id },
+    });
+    expect(groupMismatch.status).toBe(400);
+    const group = await call('POST', '/api/admin/groups', {
+      token, payload: { name: '区域资产组', areaId: areaAId, locationId: locA.body.data.id },
+    });
+    expect(group.status).toBe(201);
+    const groupAreaOnly = await call('PATCH', `/api/admin/groups/${group.body.data.id}`, {
+      token, payload: { areaId: areaBId },
+    });
+    expect(groupAreaOnly.status).toBe(200);
+    expect(groupAreaOnly.body.data.location).toBeNull();
+
+    const areaOnlyUpdate = await call('PATCH', `/api/admin/assets/${valid.id}`, {
+      token, payload: { areaId: areaBId },
+    });
+    expect(areaOnlyUpdate.status).toBe(200);
+    expect(areaOnlyUpdate.body.data.location).toBeNull();
+
+    const bulkAsset = await createAsset(token, {
+      name: '批量区域资产', areaId: areaAId, locationId: locA.body.data.id,
+    });
+    const bulk = await call('POST', '/api/admin/assets/bulk-update', {
+      token, payload: { ids: [bulkAsset.id], areaId: areaBId },
+    });
+    expect(bulk.status).toBe(200);
+    const afterBulk = await call('GET', `/api/public/assets/${bulkAsset.id}`);
+    expect(afterBulk.body.data.area.id).toBe(areaBId);
+    expect(afterBulk.body.data.location).toBeNull();
+  });
+});
+
+describe('Excel 编号后缀导入', () => {
+  it('只填数字后缀时按导入页前缀生成完整编号', async () => {
+    const session = await login('operator', 'Operator@123456');
+    const { token } = session;
+    const prefix = await call('POST', '/api/admin/prefixes', {
+      token, payload: { prefix: 'BG-DN-', name: '办公电脑', padWidth: 4, nextSeq: 1 },
+    });
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('资产导入');
+    sheet.addRow(['内部编号', '内部编号后缀', '资产名称', '资产类型', '资产状态']);
+    sheet.addRow(['', '0044', '后缀导入主机', '主机', '使用中']);
+    sheet.addRow(['', '0045', '后缀导入主机二', '主机', '使用中']);
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const result = await importAssets(
+      ctx.db,
+      { id: session.user.id, displayName: session.user.displayName },
+      buffer,
+      { prefixId: prefix.body.data.id },
+    );
+    expect(result.success).toBe(2);
+    expect(result.failed).toBe(0);
+    const list = await call('GET', `/api/public/assets?keyword=${encodeURIComponent('后缀导入主机')}`);
+    expect(list.body.data.items.map((item) => item.internalCode).sort()).toEqual(['BG-DN-0044', 'BG-DN-0045']);
+  });
+});
+
+describe('位置门牌号', () => {
+  it('门牌号可选，在位置、资产详情和列表中返回，并可清空', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const area = await call('POST', '/api/admin/areas', {
+      token, payload: { name: '门牌号测试区域' },
+    });
+    const location = await call('POST', '/api/admin/locations', {
+      token,
+      payload: { name: '2002室', areaId: area.body.data.id, doorNo: 'A-03' },
+    });
+    expect(location.status).toBe(201);
+    expect(location.body.data.doorNo).toBe('A-03');
+
+    const asset = await createAsset(token, {
+      name: '门牌号资产',
+      areaId: area.body.data.id,
+      locationId: location.body.data.id,
+    });
+    const detail = await call('GET', `/api/public/assets/${asset.id}`);
+    expect(detail.body.data.location).toEqual({
+      id: location.body.data.id, name: '2002室', doorNo: 'A-03',
+    });
+
+    const list = await call('GET', `/api/public/assets?keyword=${encodeURIComponent('门牌号资产')}`);
+    expect(list.body.data.items[0].location.doorNo).toBe('A-03');
+
+    const cleared = await call('PATCH', `/api/admin/locations/${location.body.data.id}`, {
+      token, payload: { doorNo: null },
+    });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.data.doorNo).toBeNull();
+    const meta = await call('GET', '/api/public/meta');
+    expect(meta.body.data.locations.find((row) => row.id === location.body.data.id).doorNo).toBeNull();
+  });
+});
+
+describe('区域位置 Excel 批量维护', () => {
+  function buildWorkbook(areaRows, locationRows) {
+    const workbook = new ExcelJS.Workbook();
+    const areaSheet = workbook.addWorksheet('区域');
+    areaSheet.addRow(['区域ID', '区域名称', '上级区域', '排序', '操作']);
+    areaRows.forEach((row) => areaSheet.addRow(row));
+    if (locationRows) {
+      const locationSheet = workbook.addWorksheet('位置');
+      locationSheet.addRow(['位置ID', '区域名称', '位置名称', '门牌号', '排序', '操作']);
+      locationRows.forEach((row) => locationSheet.addRow(row));
+    }
+    return workbook;
+  }
+
+  it('可新增区域与位置、更新门牌号、删除未被引用的记录', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const template = await call('GET', '/api/admin/area-locations/template', { token });
+    expect(template.status).toBe(200);
+    expect(template.headers['content-type']).toContain('spreadsheetml');
+
+    const workbook = buildWorkbook([
+      ['', '园区A', '', 10, ''],
+      ['', '1号楼', '园区A', 10, ''],
+      ['', '仓库', '园区A', 20, ''],
+    ], [
+      ['', '园区A / 1号楼', '101室', 'A-01', 10, ''],
+      ['', '园区A / 1号楼', '102室', '', 20, '新增'],
+      ['', '园区A', '设备间', 'B-02', 30, ''],
+    ]);
+    const result = await importAreaLocations(ctx.db, Buffer.from(await workbook.xlsx.writeBuffer()));
+    expect(result.areas).toMatchObject({ created: 3, updated: 0, deleted: 0, failed: 0 });
+    expect(result.locations).toMatchObject({ created: 3, updated: 0, deleted: 0, failed: 0 });
+
+    const meta = await call('GET', '/api/public/meta');
+    const loc101 = meta.body.data.locations.find((row) => row.name === '101室');
+    expect(loc101.doorNo).toBe('A-01');
+    expect(meta.body.data.areas.find((row) => row.name === '1号楼').parentId).toBe(
+      meta.body.data.areas.find((row) => row.name === '园区A').id,
+    );
+
+    const exported = await call('GET', '/api/admin/area-locations/export', { token });
+    expect(exported.status).toBe(200);
+    const exportedWorkbook = new ExcelJS.Workbook();
+    await exportedWorkbook.xlsx.load(exported.raw);
+    expect(exportedWorkbook.getWorksheet('区域').rowCount).toBe(4);
+    expect(exportedWorkbook.getWorksheet('位置').rowCount).toBe(4);
+    const locationRows = [];
+    exportedWorkbook.getWorksheet('位置').eachRow((row) => {
+      locationRows.push(row.values.slice(1));
+    });
+    expect(locationRows.find((row) => row[2] === '101室')?.[3]).toBe('A-01');
+    const roundTrip = await importAreaLocations(ctx.db, exported.raw);
+    expect(roundTrip.errors).toEqual([]);
+    expect(roundTrip.locations.failed).toBe(0);
+
+    const second = buildWorkbook([
+      ['', '仓库', '园区A', 20, '删除'],
+    ], [
+      [String(loc101.id), '园区A / 1号楼', '101室', 'A-02', 10, '更新'],
+      ['', '园区A', '设备间', '', 30, '删除'],
+    ]);
+    const updated = await importAreaLocations(ctx.db, Buffer.from(await second.xlsx.writeBuffer()));
+    expect(updated.areas.deleted).toBe(1);
+    expect(updated.locations.updated).toBe(1);
+    expect(updated.locations.deleted).toBe(1);
+
+    const after = await call('GET', '/api/public/meta');
+    expect(after.body.data.areas.some((row) => row.name === '仓库')).toBe(false);
+    expect(after.body.data.locations.some((row) => row.name === '设备间')).toBe(false);
+    expect(after.body.data.locations.find((row) => row.id === loc101.id).doorNo).toBe('A-02');
+  });
+
+  it('删除仍被位置或资产引用的区域会失败且不影响其他行', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const area = await call('POST', '/api/admin/areas', { token, payload: { name: '受保护区域' } });
+    const location = await call('POST', '/api/admin/locations', {
+      token, payload: { name: '机房', areaId: area.body.data.id },
+    });
+    await createAsset(token, {
+      name: '引用资产',
+      areaId: area.body.data.id,
+      locationId: location.body.data.id,
+    });
+    const workbook = buildWorkbook([
+      [String(area.body.data.id), '受保护区域', '', 10, '删除'],
+      ['', '可用区域', '', 20, ''],
+    ], []);
+    const result = await importAreaLocations(ctx.db, Buffer.from(await workbook.xlsx.writeBuffer()));
+    expect(result.areas.failed).toBe(1);
+    expect(result.areas.created).toBe(1);
+    expect(result.errors[0].message).toContain('位置');
+    const meta = await call('GET', '/api/public/meta');
+    expect(meta.body.data.areas.some((row) => row.name === '受保护区域')).toBe(true);
+    expect(meta.body.data.areas.some((row) => row.name === '可用区域')).toBe(true);
+  });
+});

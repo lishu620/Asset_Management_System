@@ -1,0 +1,40 @@
+{
+  "name": "backend",
+  "version": "1.0.0",
+  "description": "资产管理系统后端",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "vitest run",
+    "demo": "node src/db/demo.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/helmet": "^13.2.0",
+    "@fastify/jwt": "^10.2.9",
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/rate-limit": "^11.3.0",
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "fastify": "^5.12.8",
+    "knex": "^3.3.0",
+    "minio": "^8.0.7",
+    "mysql2": "^3.24.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "^5.1.2"
+  },
+  "type": "module",
+  "optionalDependencies": {
+    "better-sqlite3": "^13.2.0"
+  }
+}

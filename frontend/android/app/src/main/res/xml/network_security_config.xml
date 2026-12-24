@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- 内网 AMS CA；服务器更换 IP 时只需用同一 CA 重签服务器证书。 -->
+            <certificates src="@raw/ams_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

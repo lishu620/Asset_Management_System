@@ -1,0 +1,10 @@
+node_modules
+dist
+.screenshots
+.env
+.env.*
+.visual-check.mjs
+.interaction-check.mjs
+.debug-rows.mjs
+*.log
+.DS_Store

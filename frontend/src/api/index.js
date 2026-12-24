@@ -1,0 +1,93 @@
+import api, { downloadFile, uploadFile } from './client.js';
+
+export const metaApi = {
+  get: (config = {}) => api.get('/public/meta', config),
+};
+
+export const authApi = {
+  login: (payload) => api.post('/auth/login', payload),
+  me: (config = {}) => api.get('/auth/me', { silent: true, timeout: 8000, ...config }),
+  changePassword: (payload) => api.post('/auth/change-password', payload),
+};
+
+export const assetApi = {
+  list: (params, config = {}) => api.get('/public/assets', { params, ...config }),
+  detail: (id, config = {}) => api.get(`/public/assets/${id}`, config),
+  financeGroups: (params) => api.get('/public/finance-groups', { params }),
+  history: (id, params) => api.get(`/secure/assets/${id}/history`, { params }),
+  create: (payload, config = {}) => api.post('/admin/assets', payload, config),
+  update: (id, payload) => api.patch(`/admin/assets/${id}`, payload),
+  remove: (id) => api.delete(`/admin/assets/${id}`),
+  bulkUpdate: (payload) => api.post('/admin/assets/bulk-update', payload),
+  exportFile: (params) => downloadFile('/admin/assets/export', params, '资产台账.xlsx'),
+  importTemplate: () => downloadFile('/admin/assets/import-template', {}, '资产导入模板.xlsx'),
+  importFile: async (file, prefixId) => {
+    const form = new FormData();
+    form.append('file', file);
+    return api.post('/admin/assets/import', form, {
+      params: { prefixId: prefixId || undefined },
+      timeout: 300000,
+    });
+  },
+};
+
+export const groupApi = {
+  list: (params) => api.get('/public/groups', { params }),
+  detail: (id) => api.get(`/public/groups/${id}`),
+  create: (payload) => api.post('/admin/groups', payload),
+  update: (id, payload) => api.patch(`/admin/groups/${id}`, payload),
+  remove: (id) => api.delete(`/admin/groups/${id}`),
+  addMember: (id, assetId) => api.post(`/admin/groups/${id}/members`, { assetId }),
+  removeMember: (id, assetId) => api.delete(`/admin/groups/${id}/members/${assetId}`),
+  setPrimary: (id, assetId) => api.post(`/admin/groups/${id}/primary`, { assetId }),
+};
+
+export const dictApi = {
+  assetTypes: () => api.get('/admin/asset-types'),
+  createAssetType: (payload) => api.post('/admin/asset-types', payload),
+  updateAssetType: (id, payload) => api.patch(`/admin/asset-types/${id}`, payload),
+  deleteAssetType: (id) => api.delete(`/admin/asset-types/${id}`),
+  statuses: () => api.get('/admin/statuses'),
+  createStatus: (payload) => api.post('/admin/statuses', payload),
+  updateStatus: (id, payload) => api.patch(`/admin/statuses/${id}`, payload),
+  deleteStatus: (id) => api.delete(`/admin/statuses/${id}`),
+  tree: (table) => api.get(`/admin/${table}`),
+  createNode: (table, payload) => api.post(`/admin/${table}`, payload),
+  updateNode: (table, id, payload) => api.patch(`/admin/${table}/${id}`, payload),
+  deleteNode: (table, id) => api.delete(`/admin/${table}/${id}`),
+  areaLocationTemplate: () => downloadFile('/admin/area-locations/template', {}, '区域位置导入模板.xlsx'),
+  exportAreaLocations: () => downloadFile('/admin/area-locations/export', {}, '区域位置.xlsx'),
+  importAreaLocations: async (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    return api.post('/admin/area-locations/import', form, { timeout: 300000 });
+  },
+  prefixes: (config = {}) => api.get('/admin/prefixes', config),
+  createPrefix: (payload) => api.post('/admin/prefixes', payload),
+  updatePrefix: (id, payload) => api.patch(`/admin/prefixes/${id}`, payload),
+  deletePrefix: (id) => api.delete(`/admin/prefixes/${id}`),
+  fields: () => api.get('/admin/fields'),
+  createField: (payload) => api.post('/admin/fields', payload),
+  updateField: (id, payload) => api.patch(`/admin/fields/${id}`, payload),
+  deleteField: (id) => api.delete(`/admin/fields/${id}`),
+  typeFields: (typeId) => api.get(`/admin/types/${typeId}/fields`),
+  saveTypeFields: (typeId, fields) => api.put(`/admin/types/${typeId}/fields`, { fields }),
+};
+
+export const userApi = {
+  list: (params) => api.get('/admin/users', { params }),
+  create: (payload) => api.post('/admin/users', payload),
+  update: (id, payload) => api.patch(`/admin/users/${id}`, payload),
+  resetPassword: (id, newPassword) => api.post(`/admin/users/${id}/reset-password`, { newPassword }),
+};
+
+export const statsApi = {
+  get: () => api.get('/public/stats'),
+};
+
+export const attachmentApi = {
+  remove: (id) => api.delete(`/admin/attachments/${id}`),
+  upload: uploadFile,
+};
+
+export { uploadFile, downloadFile };

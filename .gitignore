@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+.screenshots/
+backend/data/
+backend/test/*.log
+*.log
+.DS_Store
+tls/
+asset-tls/
+release/
+downloads/
+*.key
+*.pem
+*.crt
