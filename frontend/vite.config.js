@@ -4,6 +4,10 @@ import { VitePWA } from 'vite-plugin-pwa';
 import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig({
+  // 构建版本由 Docker 构建参数注入，用于在界面与 /api/health 中核对版本。
+  define: {
+    __APP_VERSION__: JSON.stringify(process.env.APP_VERSION || ''),
+  },
   plugins: [
     vue(),
     VitePWA({

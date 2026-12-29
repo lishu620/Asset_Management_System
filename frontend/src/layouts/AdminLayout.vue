@@ -33,7 +33,7 @@
           <el-icon><Monitor /></el-icon>
           <span>返回前台台账</span>
         </router-link>
-        <span class="version">内部版 v1.5</span>
+        <span class="version">{{ versionLabel }}</span>
       </div>
     </aside>
 
@@ -89,6 +89,10 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAuthStore } from '@/stores/auth.js';
 import { isNativeApp } from '@/utils/runtime.js';
+
+// 构建时由 Docker 注入（git 标签/分支-提交短哈希）；本地开发显示“内部版”。
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
+const versionLabel = computed(() => (appVersion ? `版本 ${appVersion}` : '内部版'));
 
 const auth = useAuthStore();
 const route = useRoute();

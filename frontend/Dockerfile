@@ -1,5 +1,8 @@
 FROM node:22-bookworm-slim AS build
 
+ARG APP_VERSION=
+ENV APP_VERSION=${APP_VERSION}
+
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund

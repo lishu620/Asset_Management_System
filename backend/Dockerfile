@@ -1,7 +1,9 @@
 FROM node:22-bookworm-slim
 
+ARG APP_VERSION=
 ENV NODE_ENV=production \
-    TZ=UTC
+    TZ=UTC \
+    APP_VERSION=${APP_VERSION}
 
 WORKDIR /app
 

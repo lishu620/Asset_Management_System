@@ -19,6 +19,8 @@ export function loadConfig(overrides = {}) {
     host: env.HOST || '0.0.0.0',
     port: int(env.PORT, 3000),
     logLevel: env.LOG_LEVEL || (isProd ? 'info' : 'debug'),
+    // 由 Docker 构建注入（APP_VERSION 构建参数），用于确认服务器实际运行的镜像版本。
+    buildVersion: env.APP_VERSION || '',
 
     dbClient: env.DB_CLIENT || 'mysql',
     dbHost: env.DB_HOST || '127.0.0.1',

@@ -72,7 +72,7 @@ export async function createApp({ config, db, storage, logger }) {
 
   app.get('/api/health', async () => {
     await app.db.raw('select 1 as ok');
-    return ok({ status: 'up', time: new Date().toISOString() });
+    return ok({ status: 'up', version: config.buildVersion || null, time: new Date().toISOString() });
   });
 
   await publicRoutes(app);
