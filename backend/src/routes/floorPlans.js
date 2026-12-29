@@ -25,7 +25,6 @@ export async function floorPlanRoutes(app) {
   app.get('/api/public/floorplans/:id/image', async (request, reply) => {
     const { id } = parse(idParams, request.params);
     const row = await getPlanImage(app.db, id, { publishedOnly: true });
-    reply.header('Cache-Control', 'public, max-age=3600');
     return sendAttachment(reply, app.storage, { ...row, kind: 'floorplan' }, { cache: true });
   });
 
@@ -45,7 +44,6 @@ export async function floorPlanRoutes(app) {
   app.get('/api/admin/floorplans/:id/image', { preHandler: operator }, async (request, reply) => {
     const { id } = parse(idParams, request.params);
     const row = await getPlanImage(app.db, id);
-    reply.header('Cache-Control', 'private, max-age=60');
     return sendAttachment(reply, app.storage, { ...row, kind: 'floorplan' }, { cache: false });
   });
 

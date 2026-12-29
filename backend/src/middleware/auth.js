@@ -12,7 +12,19 @@ export async function registerAuth(app) {
     try {
       payload = await request.jwtVerify();
     } catch {
-      throw unauthorized('登录已过期，请重新登录');
+      // <img>/<a download> 这类浏览器直接发起的请求带不了 Authorization 头，
+      // 仅对图片类 GET 接口允许用 ?token= 传入同一个 JWT（其他接口一律只认 Bearer 头）。
+      const queryToken = request.query?.token;
+      const isMediaGet = request.method === 'GET' && /\/(image|content)$/.test(request.url.split('?')[0]);
+      if (isMediaGet && typeof queryToken === 'string' && queryToken) {
+        try {
+          payload = await request.server.jwt.verify(queryToken);
+        } catch {
+          throw unauthorized('登录已过期，请重新登录');
+        }
+      } else {
+        throw unauthorized('登录已过期，请重新登录');
+      }
     }
     const id = Number(payload.sub);
     if (!Number.isInteger(id) || id <= 0) throw unauthorized();

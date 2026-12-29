@@ -200,6 +200,7 @@
 - 新建/编辑位置时若同区域有同名未关联标注，会自动挂上（`floor-plan-markers` 随位置一起保存）。
 - 匿名端只能看到 `isPublished=true` 的平面图；未发布的平面图其上标注对匿名不可见。
 - 仅支持 PNG / JPG / WebP 底图；SVG 不接受（可内嵌脚本，有 XSS 风险）。
+- `GET /admin/floorplans/:id/image` 供 `<img>` 直接加载，浏览器不会附带 Authorization 头，因此该接口额外接受 `?token=<JWT>`（与 Bearer 头同一令牌）。仅 `GET` 且路径以 `/image` 或 `/content` 结尾的接口支持；其他接口一律只认 Bearer 头。未发布底图对匿名仍不可访问。
 
 ## 用户管理（仅管理员）
 

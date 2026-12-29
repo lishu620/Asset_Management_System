@@ -488,6 +488,22 @@ describe('平面图与位置标注', () => {
     const image = await call('GET', `/api/public/floorplans/${planId}/image`, {});
     expect(image.status).toBe(200);
     expect(image.headers['content-type']).toContain('image/png');
+    // 底图要能直接在 <img> 中显示，不能被当成附件下载。
+    expect(image.headers['content-disposition']).toContain('inline');
+
+    // 管理端底图由 <img> 直接加载，无法带 Authorization 头，需支持 ?token= 鉴权。
+    const adminImage = await call('GET', `/api/admin/floorplans/${planId}/image?token=${encodeURIComponent(op.token)}`, {});
+    expect(adminImage.status).toBe(200);
+    expect(adminImage.headers['content-type']).toContain('image/png');
+    const badToken = await call('GET', `/api/admin/floorplans/${planId}/image?token=not-a-token`, {});
+    expect(badToken.status).toBe(401);
+    const noToken = await call('GET', `/api/admin/floorplans/${planId}/image`, {});
+    expect(noToken.status).toBe(401);
+    // 查询参数令牌只对图片/附件读取接口生效，普通接口仍必须用 Bearer 头
+    const planViaQuery = await call('GET', `/api/admin/floorplans?token=${encodeURIComponent(op.token)}`, {});
+    expect(planViaQuery.status).toBe(401);
+    const historyViaQuery = await call('GET', `/api/secure/assets/1/history?token=${encodeURIComponent(op.token)}`, {});
+    expect(historyViaQuery.status).toBe(401);
 
     const resolved = await call('GET', `/api/public/locations/${locationId}/floorplans`, {});
     expect(resolved.body.data).toHaveLength(1);

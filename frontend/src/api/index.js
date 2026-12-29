@@ -1,4 +1,4 @@
-import api, { downloadFile, uploadFile } from './client.js';
+import api, { downloadFile, TOKEN_KEY, uploadFile } from './client.js';
 
 export const metaApi = {
   get: (config = {}) => api.get('/public/meta', config),
@@ -51,10 +51,15 @@ export const floorPlanApi = {
   },
   update: (id, payload) => api.patch(`/admin/floorplans/${id}`, payload),
   remove: (id) => api.delete(`/admin/floorplans/${id}`),
-  addMarker: (planId, payload) => api.post(`/admin/floorplans/${planId}/markers`, payload),
+  addMarker: (planId, payload, config = {}) => api.post(`/admin/floorplans/${planId}/markers`, payload, config),
   updateMarker: (planId, markerId, payload) => api.patch(`/admin/floorplans/${planId}/markers/${markerId}`, payload),
   removeMarker: (planId, markerId) => api.delete(`/admin/floorplans/${planId}/markers/${markerId}`),
-  imageUrl: (id, { admin = false } = {}) => (admin ? `/api/admin/floorplans/${id}/image` : `/api/public/floorplans/${id}/image`),
+  // <img> 标签无法带 Authorization 头，管理端底图通过 ?token= 鉴权（后端只接受同一 JWT）。
+  imageUrl: (id, { admin = false } = {}) => {
+    if (!admin) return `/api/public/floorplans/${id}/image`;
+    const token = localStorage.getItem(TOKEN_KEY);
+    return `/api/admin/floorplans/${id}/image${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+  },
 };
 
 export const groupApi = {
@@ -82,7 +87,7 @@ export const dictApi = {
   updateStatus: (id, payload) => api.patch(`/admin/statuses/${id}`, payload),
   deleteStatus: (id) => api.delete(`/admin/statuses/${id}`),
   tree: (table) => api.get(`/admin/${table}`),
-  createNode: (table, payload) => api.post(`/admin/${table}`, payload),
+  createNode: (table, payload, config = {}) => api.post(`/admin/${table}`, payload, config),
   updateNode: (table, id, payload) => api.patch(`/admin/${table}/${id}`, payload),
   deleteNode: (table, id) => api.delete(`/admin/${table}/${id}`),
   areaLocationTemplate: () => downloadFile('/admin/area-locations/template', {}, '区域位置导入模板.xlsx'),

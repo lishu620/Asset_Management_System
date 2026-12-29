@@ -138,7 +138,8 @@ export async function sendAttachment(reply, storage, row, { cache = true } = {})
   reply.header('Content-Type', contentType || 'application/octet-stream');
   reply.header('X-Content-Type-Options', 'nosniff');
   const encoded = encodeURIComponent(row.file_name || 'file');
-  if (row.kind === 'photo') {
+  if (row.kind === 'photo' || row.kind === 'floorplan') {
+    // 照片与平面图底图直接内联渲染；平面图底图是 <img> 的来源，不能作为附件下载。
     reply.header('Content-Disposition', `inline; filename*=UTF-8''${encoded}`);
     reply.header('Cache-Control', cache ? 'public, max-age=300' : 'private, no-store');
   } else {

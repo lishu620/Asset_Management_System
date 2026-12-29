@@ -74,13 +74,13 @@
         <el-table-column label="资产" width="80" align="center">
           <template #default="{ row }">{{ row.locationId ? (row.assetCount ?? 0) : '—' }}</template>
         </el-table-column>
-        <template v-if="canManage" #default>
-          <el-table-column width="70" align="right">
-            <template #default="{ row }">
-              <el-button link type="danger" size="small" @click.stop="removeMarker(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </template>
+        <!-- 删除列直接加 v-if；不要用 <template v-if #default> 包住列，
+             那会覆盖 el-table 的默认插槽，把前面的列全部丢掉。 -->
+        <el-table-column v-if="canManage" width="70" align="right">
+          <template #default="{ row }">
+            <el-button link type="danger" size="small" @click.stop="removeMarker(row)">删除</el-button>
+          </template>
+        </el-table-column>
       </el-table>
       <p class="list-note">
         图标上的数字表示该位置关联的资产数量；登记资产时选择“区域 + 位置”即可自动统计。
@@ -94,7 +94,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import FloorPlanCanvas from '@/components/FloorPlanCanvas.vue';
-import { floorPlanApi } from '@/api/index.js';
+import { dictApi, floorPlanApi } from '@/api/index.js';
 import { useAuthStore } from '@/stores/auth.js';
 import { resolveApiUrl } from '@/utils/runtime.js';
 
@@ -192,22 +192,59 @@ async function onPlace({ x, y }) {
   if (!placing.value) return;
   placing.value.preview.x = x;
   placing.value.preview.y = y;
+  const label = placing.value.label;
   try {
     // 标注名称与“位置”同名时自动绑定该位置（位置需属于当前平面图所在区域）
-    const locationId = await findLocationId(placing.value.label);
-    const marker = await floorPlanApi.addMarker(plan.value.id, { label: placing.value.label, x, y, locationId });
+    let locationId = await findLocationId(label);
+    // 找不到同名位置时，询问是否顺带新建一个位置并直接打点（无需再去位置管理）
+    if (!locationId) {
+      const create = await ElMessageBox.confirm(
+        `当前区域下还没有名为「${label}」的位置。新建一个位置并把它标在这张平面图上吗？`,
+        '新建位置',
+        { type: 'info', confirmButtonText: '新建位置', cancelButtonText: '只加标注' },
+      ).then(() => true).catch(() => false);
+      if (create) {
+        let created;
+        try {
+          created = await dictApi.createNode('locations', {
+            name: label,
+            areaId: plan.value.areaId,
+            floorPlanMarkers: [{ id: plan.value.id, label, x, y }],
+          }, { silent: true });
+        } catch (err) {
+          // 并发或缓存未更新时该区域其实已有同名位置：复用该位置并在当前图上打点
+          if (err?.payload?.error?.code !== 'NODE_EXISTS') throw err;
+          locationId = await findLocationId(label);
+          if (!locationId) throw err;
+        }
+        if (created) {
+          locationId = created.id;
+          const markerId = created.floorPlanMarkers?.[0]?.id;
+          if (markerId) selectedMarkerId.value = markerId;
+          newLabel.value = '';
+          placing.value = null;
+          await loadPlans();
+          await loadPlan();
+          ElMessage.success(`已新建位置「${created.name}」并标在平面图上`);
+          return;
+        }
+      }
+    }
+    // silent：失败提示由下面的 catch 统一弹出，避免 axios 拦截器再弹一次
+    const marker = await floorPlanApi.addMarker(plan.value.id, { label, x, y, locationId }, { silent: true });
     selectedMarkerId.value = marker.id;
     newLabel.value = '';
     placing.value = null;
     await loadPlan();
     ElMessage.success(locationId ? `已添加标注并关联位置「${marker.locationName}」` : '已添加标注（可稍后在资产录入或位置管理中关联）');
   } catch (err) {
+    // 失败也退出放置模式，避免草稿点一直留在图上、再次点击重复报错
+    placing.value = null;
     ElMessage.error(err?.message || '添加标注失败');
   }
 }
 
 async function findLocationId(label) {
-  const { dictApi } = await import('@/api/index.js');
   try {
     const locations = await dictApi.tree('locations');
     const hit = locations.find((l) => Number(l.areaId) === Number(plan.value.areaId)
