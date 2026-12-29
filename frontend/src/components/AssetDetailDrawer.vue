@@ -82,6 +82,22 @@
           </div>
         </section>
 
+        <section v-if="asset.floorPlanLinks?.length" class="detail-section">
+          <div class="section-title"><span>平面图位置</span><small>FLOOR PLAN</small></div>
+          <div class="plan-links">
+            <router-link
+              v-for="link in asset.floorPlanLinks"
+              :key="`${link.floorPlanId}-${link.markerId}`"
+              :to="link.href"
+              class="plan-link"
+            >
+              <el-icon><MapLocation /></el-icon>
+              <span>{{ link.title }}</span>
+              <small>{{ link.label }}</small>
+            </router-link>
+          </div>
+        </section>
+
         <section v-if="asset.customFields?.length" class="detail-section">
           <div class="section-title"><span>扩展属性</span><small>EXTENDED FIELDS</small></div>
           <div class="info-grid">
@@ -229,7 +245,20 @@ const isMobile = useMediaQuery('(max-width: 768px)');
 
 const loading = ref(false);
 const error = ref('');
-const asset = ref(null);
+const rawAsset = ref(null);
+// 资产附带的平面图标注（locationId/label 由后端在位置详情里给出），拼成可点击的链接。
+const asset = computed(() => {
+  const data = rawAsset.value;
+  if (!data) return null;
+  const markers = data.floorPlanMarkers || [];
+  return {
+    ...data,
+    floorPlanLinks: markers.map((marker) => ({
+      ...marker,
+      href: `/floorplans/${marker.floorPlanId}?marker=${marker.markerId}`,
+    })),
+  };
+});
 const history = ref([]);
 const historyTotal = ref(0);
 const historyPage = ref(1);
@@ -247,12 +276,12 @@ watch(
 async function reload() {
   loading.value = true;
   error.value = '';
-  asset.value = null;
+  rawAsset.value = null;
   history.value = [];
   historyTotal.value = 0;
   historyPage.value = 1;
   try {
-    asset.value = await assetApi.detail(props.assetId);
+    rawAsset.value = await assetApi.detail(props.assetId);
     if (auth.isAuthenticated) loadHistory(1, false);
   } catch (err) {
     error.value = err.message || '请求失败';
@@ -377,6 +406,15 @@ function historyLines(item) {
   border: 1px solid #fde68a; border-radius: 999px; padding: 1px 7px; margin-left: 4px;
 }
 .detail-section { margin-top: 26px; }
+.plan-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-link {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.22); background: #f8faff;
+  color: #1d4ed8; font-size: 12px; text-decoration: none;
+}
+.plan-link small { color: var(--muted); font-size: 11px; }
+.plan-link:hover { background: #eef4ff; }
 .section-title {
   display: flex; align-items: baseline; gap: 9px;
   padding-bottom: 10px; margin-bottom: 14px;

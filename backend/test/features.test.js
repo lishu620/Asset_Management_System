@@ -9,6 +9,7 @@ import { createStorage } from '../src/services/storage.js';
 import { createApp } from '../src/app.js';
 import { importAssets } from '../src/services/importService.js';
 import { importAreaLocations } from '../src/services/areaLocationExcel.js';
+import { TINY_PNG } from '../src/services/floorPlanService.js';
 
 let ctx;
 
@@ -40,10 +41,10 @@ async function setup() {
   return ctx;
 }
 
-async function call(method, url, { token, payload } = {}) {
+async function call(method, url, { token, payload, headers } = {}) {
   const response = await ctx.app.inject({
     method, url, payload,
-    headers: token ? { authorization: `Bearer ${token}` } : {},
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(headers || {}) },
   });
   let body = response.body;
   if ((response.headers['content-type'] || '').includes('json')) {
@@ -278,6 +279,7 @@ describe('Excel 编号后缀导入', () => {
       buffer,
       { prefixId: prefix.body.data.id },
     );
+    if (result.success !== 2) console.log('IMPORT RESULT', JSON.stringify(result.errors.slice(0, 4)));
     expect(result.success).toBe(2);
     expect(result.failed).toBe(0);
     const list = await call('GET', `/api/public/assets?keyword=${encodeURIComponent('后缀导入主机')}`);
@@ -295,6 +297,7 @@ describe('位置门牌号', () => {
       token,
       payload: { name: '2002室', areaId: area.body.data.id, doorNo: 'A-03' },
     });
+    if (location.status !== 201) console.log('DBG500', JSON.stringify(location.body));
     expect(location.status).toBe(201);
     expect(location.body.data.doorNo).toBe('A-03');
 
@@ -415,5 +418,162 @@ describe('区域位置 Excel 批量维护', () => {
     const meta = await call('GET', '/api/public/meta');
     expect(meta.body.data.areas.some((row) => row.name === '受保护区域')).toBe(true);
     expect(meta.body.data.areas.some((row) => row.name === '可用区域')).toBe(true);
+  });
+});
+
+describe('平面图与位置标注', () => {
+  async function uploadPlan(token, { areaId, title = '一层平面图', file, published }) {
+    const boundary = '----floorplan-test';
+    const parts = [
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\n${title}\r\n`),
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="areaId"\r\n\r\n${areaId}\r\n`),
+      ...(published === undefined ? [] : [Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="isPublished"\r\n\r\n${published}\r\n`)]),
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="plan.png"\r\nContent-Type: image/png\r\n\r\n`),
+      file,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ];
+    return call('POST', '/api/admin/floorplans', {
+      token,
+      payload: Buffer.concat(parts),
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    });
+  }
+
+  it('管理员不能上传平面图，操作员可以；发布前匿名不可见，发布后可按位置跳转', async () => {
+    const op = await login('operator', 'Operator@123456');
+    const admin = await login('admin', 'Admin@123456');
+    const area = await call('POST', '/api/admin/areas', { token: op.token, payload: { name: '平面图区A' } });
+    const areaId = area.body.data.id;
+    const location = await call('POST', '/api/admin/locations', {
+      token: op.token, payload: { name: '平面图-库房', areaId },
+    });
+    expect(location.status).toBe(201);
+    const locationId = location.body.data.id;
+
+    expect((await uploadPlan(admin.token, { areaId, file: TINY_PNG })).status).toBe(403);
+    const plan = await uploadPlan(op.token, { areaId, file: TINY_PNG });
+    expect(plan.status).toBe(201);
+    expect(plan.body.data.markers).toEqual([]);
+    expect(plan.body.data.isPublished).toBe(false);
+    const planId = plan.body.data.id;
+    // 表单里的 isPublished 是字符串，需正确解析为布尔
+    const publishedPlan = await uploadPlan(op.token, { areaId, title: '一层平面图（直接发布）', file: TINY_PNG, published: 'true' });
+    expect(publishedPlan.status).toBe(201);
+    expect(publishedPlan.body.data.isPublished).toBe(true);
+    await call('DELETE', `/api/admin/floorplans/${publishedPlan.body.data.id}`, { token: op.token });
+
+    expect((await call('GET', '/api/public/floorplans', {})).body.data).toEqual([]);
+    expect((await call('GET', `/api/public/floorplans/${planId}`, {})).status).toBe(404);
+
+    const marker = await call('POST', `/api/admin/floorplans/${planId}/markers`, {
+      token: op.token, payload: { locationId, x: 0.25, y: 0.5 },
+    });
+    expect(marker.status).toBe(201);
+    expect(marker.body.data.locationId).toBe(locationId);
+    expect(marker.body.data.label).toBe('平面图-库房');
+
+    const outside = await call('POST', `/api/admin/floorplans/${planId}/markers`, {
+      token: op.token, payload: { label: '越界', x: 1.5, y: 0.5 },
+    });
+    expect(outside.status).toBe(400);
+    const dupLabel = await call('POST', `/api/admin/floorplans/${planId}/markers`, {
+      token: op.token, payload: { label: '平面图-库房', x: 0.3, y: 0.3 },
+    });
+    expect(dupLabel.status).toBe(409);
+
+    await call('PATCH', `/api/admin/floorplans/${planId}`, { token: op.token, payload: { isPublished: true } });
+    const published = await call('GET', `/api/public/floorplans/${planId}`, {});
+    expect(published.status).toBe(200);
+    expect(published.body.data.markers).toHaveLength(1);
+    const image = await call('GET', `/api/public/floorplans/${planId}/image`, {});
+    expect(image.status).toBe(200);
+    expect(image.headers['content-type']).toContain('image/png');
+
+    const resolved = await call('GET', `/api/public/locations/${locationId}/floorplans`, {});
+    expect(resolved.body.data).toHaveLength(1);
+    expect(resolved.body.data[0]).toMatchObject({ floorPlanId: planId, markerId: marker.body.data.id });
+  });
+
+  it('新建位置时可同时放置标注；删除平面图会连带删除标注', async () => {
+    const op = await login('operator', 'Operator@123456');
+    const area = await call('POST', '/api/admin/areas', { token: op.token, payload: { name: '平面图区B' } });
+    const areaId = area.body.data.id;
+    const plan = await uploadPlan(op.token, { areaId, title: '二层', file: TINY_PNG });
+    expect(plan.status).toBe(201);
+    const planId = plan.body.data.id;
+
+    const created = await call('POST', '/api/admin/locations', {
+      token: op.token,
+      payload: {
+        name: '二层-样本室', areaId,
+        floorPlanMarkers: [{ id: planId, label: '样本室', x: 0.4, y: 0.6 }],
+      },
+    });
+    if (created.status !== 201) console.log('DBG500', JSON.stringify(created.body));
+    expect(created.status).toBe(201);
+    expect(created.body.data.floorPlanMarkers).toHaveLength(1);
+
+    const detail = await call('GET', `/api/admin/floorplans/${planId}`, { token: op.token });
+    expect(detail.body.data.markers[0]).toMatchObject({ label: '样本室', locationId: created.body.data.id });
+    // 面向上架：该位置下可以关联资产
+    const asset = await createAsset(op.token, { name: '平面图资产', areaId, locationId: created.body.data.id });
+    const refreshed = await call('GET', `/api/admin/floorplans/${planId}`, { token: op.token });
+    expect(refreshed.body.data.markers[0].assetCount).toBe(1);
+    expect(asset.location.id).toBe(created.body.data.id);
+
+    await call('DELETE', `/api/admin/floorplans/${planId}`, { token: op.token });
+    expect(Number((await ctx.db('floor_plan_markers').count({ c: '*' }).first()).c)).toBe(0);
+    expect(Number((await ctx.db('attachments').where({ kind: 'floorplan' }).count({ c: '*' }).first()).c)).toBe(0);
+  });
+});
+
+describe('编号前缀纠正（把电脑编号字母前缀改为 BG）', () => {
+  it('只改前缀字母：区域内编号自动纠正，已被使用的编号类型不能改名', async () => {
+    const { renameCodeInName } = await import('../src/services/dictionaryService.js');
+    expect(renameCodeInName('四楼1期BG-DN-0015（11）室', 'BG', 'BG')).toBe('四楼1期BG-DN-0015（11）室');
+    expect(renameCodeInName('电脑编号AH-BJB-0011', 'AH', 'BG')).toBe('电脑编号BG-BJB-0011');
+    expect(renameCodeInName('WH-AH-DN-0001', 'AH', 'BG')).toBe('WH-BG-DN-0001');
+    expect(renameCodeInName('会议室', 'AH', 'BG')).toBe('会议室');
+
+    const { token } = await login('operator', 'Operator@123456');
+    await createAsset(token, { mode: 'auto', prefixId: await firstPrefixId(), name: '占用电脑编号类型', codeTypeId: 1 });
+    // 先用错误字母 AH-BJB- 建前缀，并把区域名写成 AH-BJB-0011
+    const pf = await call('POST', '/api/admin/prefixes', { token, payload: { prefix: 'AH-BJB-', name: '病理科电脑', nextSeq: 12 } });
+    expect(pf.status).toBe(201);
+    const area = await call('POST', '/api/admin/areas', { token, payload: { name: '一楼功能实验室AH-BJB-0011' } });
+    const other = await call('POST', '/api/admin/code-types', { token, payload: { name: '临时编号' } });
+    const migrated = await call('POST', `/api/admin/code-types/${other.body.data.id}/rename-prefix`, {
+      token, payload: { name: '临时编号BG', from: 'AH', to: 'BG' },
+    });
+    expect(migrated.status).toBe(200);
+    expect(migrated.body.data.renamedPrefixes).toBe(1);
+    expect((await ctx.db('prefixes').where({ id: pf.body.data.id }).first()).prefix).toBe('BG-BJB-');
+    expect((await ctx.db('areas').where({ id: area.body.data.id }).first()).name).toBe('一楼功能实验室BG-BJB-0011');
+    expect((await ctx.db('areas').where({ id: area.body.data.id }).first()).name).toBe('一楼功能实验室BG-BJB-0011');
+
+    // 编号类型被资产引用后不能直接改名（避免影响历史编号）
+    const used = await call('POST', '/api/admin/code-types/1/rename-prefix', {
+      token, payload: { name: '电脑编号BG', from: 'BG', to: 'BG' },
+    });
+    expect(used.status).toBe(409);
+    expect(used.body.error.code).toBe('CODE_TYPE_IN_USE');
+  });
+
+  it('编号类型改名后可纠正前缀字母：BG 前缀整族迁移，区域内编号同步', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const pf = await call('POST', '/api/admin/prefixes', { token, payload: { prefix: 'AH-BJB-', name: '病理科电脑', nextSeq: 12 } });
+    const area = await call('POST', '/api/admin/areas', { token, payload: { name: '一楼功能实验室AH-BJB-0011' } });
+    const type = await call('POST', '/api/admin/code-types', { token, payload: { name: '临时编号' } });
+    const migrated = await call('POST', `/api/admin/code-types/${type.body.data.id}/rename-prefix`, {
+      token, payload: { name: '临时编号BG', from: 'AH', to: 'BG' },
+    });
+    expect(migrated.status).toBe(200);
+    expect(migrated.body.data.renamedPrefixes).toBe(1);
+    expect((await ctx.db('prefixes').where({ id: pf.body.data.id }).first()).prefix).toBe('BG-BJB-');
+    expect((await ctx.db('areas').where({ id: area.body.data.id }).first()).name).toBe('一楼功能实验室BG-BJB-0011');
+    const missing = await call('POST', `/api/admin/code-types/${type.body.data.id}/rename-prefix`, {
+      token, payload: { name: '临时编号XX', from: 'AH', to: 'XX' },
+    });
+    expect(missing.status).toBe(400);
   });
 });

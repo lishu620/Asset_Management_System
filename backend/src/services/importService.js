@@ -1,9 +1,7 @@
 import ExcelJS from 'exceljs';
-import { badRequest, trimOrNull } from '../lib/utils.js';
-import { assertCodeType, listCodeTypes } from './dictionaryService.js';
-import { listAssetsForExport } from './assetService.js';
-import { createAsset } from './assetService.js';
-import { getTypeTemplate } from './dictionaryService.js';
+import { badRequest, normalizeInternalCode, trimOrNull } from '../lib/utils.js';
+import { assertCodeType, getTypeTemplate, listCodeTypes } from './dictionaryService.js';
+import { createAsset, listAssetsForExport } from './assetService.js';
 
 const BASE_HEADERS = ['编号类型', '内部编号', '资产名称', '资产类型', '资产状态', '部门', '区域', '位置', '型号', '财务编号', '备注'];
 const IMPORT_BASE_HEADERS = [

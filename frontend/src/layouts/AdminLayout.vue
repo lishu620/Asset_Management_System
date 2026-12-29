@@ -108,6 +108,7 @@ const menus = computed(() => {
   if (auth.isOperator) {
     list.push(
       { label: '导入导出', path: '/admin/import', icon: 'Upload' },
+      { label: '平面图标注', path: '/admin/floorplans', icon: 'MapLocation' },
       { label: '基础配置', path: '/admin/dictionaries', icon: 'Setting' },
     );
   }

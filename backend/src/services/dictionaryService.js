@@ -129,6 +129,29 @@ export async function listNodes(db, table) {
   }));
 }
 
+// 在资产表单里直接维护某个位置的平面图标注（新建含标注的位置时用）。
+export async function placePlanMarkers(db, actor, markers, locationId, areaId) {
+  const { addMarker, updateMarker } = await import('./floorPlanService.js');
+  const saved = [];
+  for (const marker of markers || []) {
+    const plan = await db('floor_plans').where({ id: Number(marker.id) }).first('id', 'area_id');
+    if (!plan || Number(plan.area_id) !== Number(areaId)) {
+      throw badRequest('标注所属平面图不存在或与位置区域不一致');
+    }
+    const existing = await db('floor_plan_markers')
+      .where({ floor_plan_id: plan.id, location_id: locationId })
+      .first('id');
+    if (existing) {
+      saved.push(await updateMarker(db, plan.id, existing.id, { x: marker.x, y: marker.y, ...(marker.label ? { label: marker.label } : {}) }));
+    } else {
+      saved.push(await addMarker(db, actor, plan.id, {
+        x: marker.x, y: marker.y, label: marker.label, locationId,
+      }));
+    }
+  }
+  return saved;
+}
+
 async function ensureArea(db, areaId) {
   const id = Number(areaId);
   if (!Number.isInteger(id) || id <= 0) throw badRequest('位置必须归属一个区域');
@@ -265,6 +288,12 @@ export async function updateNode(db, table, id, input) {
 
 export async function deleteNode(db, table, id) {
   const meta = treeMeta(table);
+  // 先把引用计数拿好：删除位置后外键会把平面图标注置空，删完再统计会漏掉。
+  let markerCount = null;
+  if (table === 'locations') {
+    const row = await db('floor_plan_markers').where({ location_id: id }).count({ c: '*' }).first();
+    markerCount = Number(row.c);
+  }
   const existing = await db(table).where({ id }).first();
   if (!existing) throw notFound(`${meta.label}不存在`);
   if (table === 'areas') {
@@ -284,7 +313,8 @@ export async function deleteNode(db, table, id) {
     throw conflict(`该${meta.label}已被 ${usedGroups.c} 个资产组使用，不能删除`, 'NODE_IN_USE', { groupCount: Number(usedGroups.c) });
   }
   await db(table).where({ id }).delete();
-  return { deleted: true };
+  // 位置删除后，平面图上的对应标注保留但变为“未关联”。
+  return { deleted: true, ...(markerCount ? { unlinkedMarkers: markerCount } : {}) };
 }
 
 function mapType(row, assetCount) {
@@ -441,6 +471,58 @@ export async function updateCodeType(db, id, input) {
   }
   const used = await db('assets').where({ code_type_id: id }).count({ c: '*' }).first();
   return mapCodeType(await db('code_types').where({ id }).first(), Number(used.c));
+}
+
+// 改编号类型名称并与全系统内部编号的字母前缀保持一致（如 电脑编号 BG-*、打印机编号 BG-* 需区分）。
+// 只为“尚未被任何资产使用”的编号类型提供，避免一次改动影响大量历史和离线草稿。
+export async function renameCodeTypeWithPrefix(db, id, input) {
+  const type = await db('code_types').where({ id }).first();
+  if (!type) throw notFound('编号类型不存在');
+  const used = await db('assets').where({ code_type_id: id }).count({ c: '*' }).first();
+  if (Number(used.c) > 0) {
+    throw conflict('该编号类型已被资产使用，请新建编号类型后再迁移资产，不能直接改名', 'CODE_TYPE_IN_USE');
+  }
+  const name = String(input.name || '').trim();
+  if (!name) throw badRequest('编号类型名称不能为空');
+  if (name.length > 32) throw badRequest('编号类型名称最长 32 个字符');
+  const from = String(input.from || '').trim().toUpperCase();
+  const to = String(input.to || '').trim().toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9-]{0,15}$/.test(from) || !/^[A-Z0-9][A-Z0-9-]{0,15}$/.test(to)) {
+    throw badRequest('编号前缀只能使用大写字母、数字和短横线');
+  }
+  await assertUniqueCodeTypeName(db, name, id);
+  const [prefixes, areas] = await Promise.all([
+    db('prefixes').select('id', 'prefix'),
+    db('areas').select('id', 'name'),
+  ]);
+  if (!prefixes.some((p) => String(p.prefix).toUpperCase().startsWith(`${from}-`))) {
+    throw badRequest(`系统中没有以 ${from}- 开头的编号前缀，请先在“编号前缀”中新增`);
+  }
+  let changed = 0;
+  await db.transaction(async (trx) => {
+    for (const prefix of prefixes) {
+      const value = String(prefix.prefix).toUpperCase();
+      if (!value.startsWith(from)) continue;
+      const next = `${to}${value.slice(from.length)}`;
+      await trx('prefixes').where({ id: prefix.id }).update({ prefix: next, updated_at: dbDate() });
+      changed += 1;
+    }
+    await trx('code_types').where({ id }).update({ name, updated_at: dbDate() });
+    // 区域名称同样承载内部编号前缀（如“办公8楼”），按同样的字母映射处理。
+    for (const area of areas) {
+      const next = renameCodeInName(area.name, from, to);
+      if (next !== area.name) await trx('areas').where({ id: area.id }).update({ name: next, updated_at: dbDate() });
+    }
+  });
+  const result = await listCodeTypes(db, { withCounts: true });
+  return { codeType: result.find((t) => t.id === Number(id)), renamedPrefixes: changed };
+}
+
+// 只替换名称中“编号格式（字母-数字…）”里的前缀字母，不碰普通词句。
+export function renameCodeInName(name, from, to) {
+  const escape = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(^|[^A-Z0-9])${escape(from)}(?=[A-Z0-9-]*-\\d)`, 'g');
+  return String(name).replace(re, (match, lead) => `${lead}${to}`);
 }
 
 export async function deleteCodeType(db, id) {

@@ -7,6 +7,7 @@ import {
   assertAssetType, assertCodeType, assertRefExists, assertStatusUsable, getTypeTemplate,
 } from './dictionaryService.js';
 import { writeLog } from './logService.js';
+import { attachPlanMarkers } from './floorPlanService.js';
 
 const SORT_COLUMNS = new Set(['internal_code', 'name', 'finance_code', 'created_at', 'updated_at']);
 
@@ -183,8 +184,10 @@ export async function listAssets(db, rawQuery) {
     loadCustomFieldsForAssets(db, ids),
     loadCoverPhotos(db, ids),
   ]);
+  const items = rows.map((row) => mapAssetRow(row, customMap.get(Number(row.id)) || [], coverMap.get(Number(row.id))));
+  await attachPlanMarkers(db, items);
   return {
-    items: rows.map((row) => mapAssetRow(row, customMap.get(Number(row.id)) || [], coverMap.get(Number(row.id)))),
+    items,
     total,
     page,
     pageSize,
@@ -255,8 +258,10 @@ export async function getAssetDetail(db, id, { includeDeleted = false } = {}) {
     row.group_id ? loadGroupInfo(db, row.group_id) : null,
   ]);
   const valueMap = new Map(valueRows.map((v) => [Number(v.field_definition_id), v.value_text]));
+  const asset = mapAssetRow(row, [], photos.length ? Number(photos[0].id) : null);
+  await attachPlanMarkers(db, [asset]);
   return {
-    ...mapAssetRow(row, [], photos.length ? Number(photos[0].id) : null),
+    ...asset,
     customFields: template.map((field) => ({
       fieldId: field.id,
       key: field.key,

@@ -32,6 +32,31 @@ export const assetApi = {
   },
 };
 
+export const floorPlanApi = {
+  published: () => api.get('/public/floorplans'),
+  publishedDetail: (id, config = {}) => api.get(`/public/floorplans/${id}`, config),
+  forLocation: (locationId, config = {}) => api.get(`/public/locations/${locationId}/floorplans`, config),
+  locationMarkers: (locationId) => api.get(`/admin/locations/${locationId}/floor-plan-markers`),
+  addLocationMarker: (locationId, payload) => api.post(`/admin/locations/${locationId}/floor-plan-markers`, payload),
+  setLocationMarkers: (locationId, markers) => api.put(`/admin/locations/${locationId}/floor-plan-markers`, { markers }),
+  list: () => api.get('/admin/floorplans'),
+  detail: (id) => api.get(`/admin/floorplans/${id}`),
+  create: (file, payload) => {
+    const form = new FormData();
+    form.append('file', file);
+    for (const [key, value] of Object.entries(payload || {})) {
+      if (value !== undefined && value !== null) form.append(key, String(value));
+    }
+    return api.post('/admin/floorplans', form, { timeout: 180000 });
+  },
+  update: (id, payload) => api.patch(`/admin/floorplans/${id}`, payload),
+  remove: (id) => api.delete(`/admin/floorplans/${id}`),
+  addMarker: (planId, payload) => api.post(`/admin/floorplans/${planId}/markers`, payload),
+  updateMarker: (planId, markerId, payload) => api.patch(`/admin/floorplans/${planId}/markers/${markerId}`, payload),
+  removeMarker: (planId, markerId) => api.delete(`/admin/floorplans/${planId}/markers/${markerId}`),
+  imageUrl: (id, { admin = false } = {}) => (admin ? `/api/admin/floorplans/${id}/image` : `/api/public/floorplans/${id}/image`),
+};
+
 export const groupApi = {
   list: (params) => api.get('/public/groups', { params }),
   detail: (id) => api.get(`/public/groups/${id}`),

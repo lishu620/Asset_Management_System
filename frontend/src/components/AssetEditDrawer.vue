@@ -235,23 +235,63 @@
               />
             </el-form-item>
             <el-form-item label="位置">
-              <el-select
-                v-model="form.locationId"
-                clearable
-                filterable
-                popper-class="asset-form-popper"
-                :disabled="!form.areaId"
-                :placeholder="form.areaId ? '选择位置' : '请先选择区域'"
-                style="width: 100%"
-              >
-                <el-option
-                  v-for="location in locationOptions"
-                  :key="location.id"
-                  :label="locationLabel(location)"
-                  :value="location.id"
-                />
-              </el-select>
+              <div class="location-field">
+                <el-select
+                  v-model="form.locationId"
+                  clearable
+                  filterable
+                  popper-class="asset-form-popper"
+                  :disabled="!form.areaId"
+                  :placeholder="form.areaId ? '选择位置' : '请先选择区域'"
+                  style="width: 100%"
+                >
+                  <el-option
+                    v-for="location in locationOptions"
+                    :key="location.id"
+                    :label="locationLabel(location)"
+                    :value="location.id"
+                  />
+                </el-select>
+                <el-button
+                  v-if="!isEdit && form.areaId"
+                  size="small"
+                  :type="planEditorOpen ? 'warning' : 'default'"
+                  @click="planEditorOpen = !planEditorOpen"
+                >
+                  <el-icon><MapLocation /></el-icon>
+                  {{ planEditorOpen ? '收起平面图' : (planMarkerCount ? `平面图 ${planMarkerCount}` : '图上定位') }}
+                </el-button>
+              </div>
             </el-form-item>
+            <div v-if="planEditorOpen && !isEdit && form.areaId" class="plan-editor span-3">
+              <div class="plan-editor-head">
+                <el-select v-model="planChoice" placeholder="选择该区域的平面图" style="width: 240px" @change="loadPlanEditor">
+                  <el-option v-for="p in areaPlans" :key="p.id" :label="p.title" :value="p.id" />
+                </el-select>
+                <el-button
+                  size="small"
+                  :type="planPlacing ? 'warning' : 'primary'"
+                  :disabled="!planChoice || !form.locationId"
+                  @click="planPlacing = !planPlacing"
+                >
+                  <el-icon><Location /></el-icon>{{ planPlacing ? '取消放置' : '在图上标注该位置' }}
+                </el-button>
+                <span class="plan-editor-tip">
+                  {{ form.locationId ? '点击平面图添加或更新该位置的标注' : '先在“位置”中选择或新建位置，再在图上标注' }}
+                </span>
+              </div>
+              <FloorPlanCanvas
+                v-if="planChoice"
+                :markers="planEditorMarkers"
+                :image-url="planEditorImage"
+                :active-id="planMarkerId"
+                interactive
+                :placing="planPlacing && form.locationId ? { label: selectedLocationName } : null"
+                @place="onPlanPlace"
+                @move="onPlanMove"
+              />
+              <p v-else class="plan-editor-tip">该区域还没有平面图，可先保存资产，再到“基础配置 → 平面图”上传并标注。</p>
+            </div>
             <el-form-item label="备注" class="span-3">
               <el-input
                 v-model="form.remark"
@@ -427,16 +467,17 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { assetApi, attachmentApi, dictApi } from '@/api/index.js';
+import { assetApi, attachmentApi, dictApi, floorPlanApi } from '@/api/index.js';
 import { useMetaStore } from '@/stores/meta.js';
 import { useOfflineSyncStore } from '@/stores/offlineSync.js';
 import { locationLabel, readStorage, writeStorage } from '@/utils/index.js';
-import { isNativeApp, scopedStorageKey } from '@/utils/runtime.js';
+import { isNativeApp, resolveApiUrl, scopedStorageKey } from '@/utils/runtime.js';
 import { compressImage } from '@/utils/image.js';
 import { getDraft, getDraftPhotos, newLocalId } from '@/utils/offlineDb.js';
+import FloorPlanCanvas from '@/components/FloorPlanCanvas.vue';
 import { useMediaQuery } from '@/composables/useMediaQuery.js';
 
 const PREFIX_CACHE_KEY = scopedStorageKey('asset_prefix_cache_v1');
@@ -449,6 +490,13 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'saved', 'deleted']);
 const meta = useMetaStore();
 const offline = useOfflineSyncStore();
+const floorPlans = shallowRef([]);
+const planEditorOpen = ref(false);
+const areaPlans = ref([]);
+const planChoice = ref(null);
+const planDetail = ref(null);
+const planPlacing = ref(false);
+const planMarkerId = ref(null);
 const router = useRouter();
 const isMobile = useMediaQuery('(max-width: 768px)');
 
@@ -539,6 +587,63 @@ const locationOptions = computed(() =>
     ? meta.locations.filter((location) => Number(location.areaId) === Number(form.areaId))
     : [],
 );
+const selectedLocationName = computed(() => {
+  const hit = meta.locations.find((location) => Number(location.id) === Number(form.locationId));
+  return hit?.name || '';
+});
+const planEditorMarkers = computed(() => (planDetail.value?.markers || []).filter((m) => !m.locationId || Number(m.locationId) === Number(form.locationId)));
+const planEditorImage = computed(() => (planDetail.value ? resolveApiUrl(floorPlanApi.imageUrl(planDetail.value.id, { admin: true })) : ''));
+const planMarkerCount = computed(() => (areaPlans.value.find((p) => p.id === planChoice.value)?.markerCount ?? 0));
+
+async function loadAreaPlans() {
+  if (!form.areaId || offline.online === false) { areaPlans.value = []; return; }
+  const all = await floorPlanApi.list().catch(() => []);
+  floorPlans.value = all;
+  areaPlans.value = all.filter((p) => Number(p.areaId) === Number(form.areaId));
+  if (!areaPlans.value.some((p) => p.id === planChoice.value)) planChoice.value = areaPlans.value[0]?.id ?? null;
+  await loadPlanEditor();
+}
+
+async function loadPlanEditor() {
+  planPlacing.value = false;
+  planDetail.value = planChoice.value ? await floorPlanApi.detail(planChoice.value).catch(() => null) : null;
+  const mine = (planDetail.value?.markers || []).find((m) => Number(m.locationId) === Number(form.locationId));
+  planMarkerId.value = mine?.id ?? null;
+}
+
+watch(() => form.areaId, () => {
+  if (planEditorOpen.value) loadAreaPlans();
+});
+watch(() => form.locationId, () => {
+  if (!planEditorOpen.value) return;
+  planMarkerId.value = (planDetail.value?.markers || []).find((m) => Number(m.locationId) === Number(form.locationId))?.id ?? null;
+});
+
+async function onPlanPlace({ x, y }) {
+  if (!form.locationId) { ElMessage.warning('请先在“位置”中选择位置'); return; }
+  try {
+    const existing = (planDetail.value?.markers || []).find((m) => Number(m.locationId) === Number(form.locationId));
+    const marker = existing
+      ? await floorPlanApi.updateMarker(planChoice.value, existing.id, { x, y })
+      : await floorPlanApi.addMarker(planChoice.value, { label: selectedLocationName.value, locationId: form.locationId, x, y });
+    planMarkerId.value = marker.id;
+    planPlacing.value = false;
+    planDetail.value = await floorPlanApi.detail(planChoice.value);
+    ElMessage.success('平面图标注已保存');
+  } catch (err) {
+    ElMessage.error(err?.message || '标注失败');
+  }
+}
+
+async function onPlanMove({ id, x, y }) {
+  try {
+    await floorPlanApi.updateMarker(planChoice.value, id, { x, y });
+    planDetail.value = await floorPlanApi.detail(planChoice.value);
+  } catch (err) {
+    ElMessage.error(err?.message || '移动失败');
+  }
+}
+
 const suffixPreview = computed(() => {
   if (!selectedPrefix.value) return '请选择前缀';
   const suffix = String(form.internalCodeSuffix || '').trim();
@@ -657,7 +762,10 @@ async function openDrawer() {
       throw new Error('离线时无法编辑已有资产，请联网后重试；仍可新增资产并保存到手机');
     }
     await meta.fetch();
-    if (offline.online) await meta.fetchCodeTypes();
+    if (offline.online) {
+      await meta.fetchCodeTypes();
+      floorPlans.value = await floorPlanApi.list().catch(() => []);
+    }
     await loadPrefixes();
     if (isDraft.value) {
       const record = await getDraft(props.draftId);
@@ -693,6 +801,7 @@ async function openDrawer() {
       form.codeTypeId = meta.activeCodeTypes[0]?.id ?? null;
       form.statusId = meta.activeStatuses[0]?.id ?? null;
       form.prefixId = activePrefixes.value[0]?.id ?? null;
+      planEditorOpen.value = floorPlans.value.length > 0;
       if (!activePrefixes.value.length) form.mode = 'manual';
       createRequestId = newLocalId();
     }
@@ -715,6 +824,11 @@ function resetForm() {
   form.name = '';
   form.typeId = null;
   form.codeTypeId = null;
+  planEditorOpen.value = false;
+  planPlacing.value = false;
+  planMarkerId.value = null;
+  planDetail.value = null;
+  planChoice.value = null;
   form.statusId = null;
   form.departmentId = null;
   form.areaId = null;
@@ -1287,4 +1401,8 @@ async function handleDelete() {
   .offline-save-btn { flex: 1; padding: 0 8px; }
   .edit-footer :deep(.footer-delete) { padding: 0 12px; }
 }
+.location-field { display: flex; align-items: center; gap: 8px; width: 100%; }
+.plan-editor { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px dashed var(--border); border-radius: 12px; background: #fbfcff; }
+.plan-editor-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.plan-editor-tip { font-size: 11.5px; color: var(--muted-light); }
 </style>

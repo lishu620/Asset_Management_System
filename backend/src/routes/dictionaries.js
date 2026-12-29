@@ -1,6 +1,7 @@
 import {
-  assetTypeSchema, assetTypeUpdateSchema, codeTypeSchema, codeTypeUpdateSchema, ok,
-  fieldSchema, fieldUpdateSchema, idParams,
+  assetTypeSchema, assetTypeUpdateSchema, codeTypeRenameSchema, codeTypeSchema, codeTypeUpdateSchema, createLocationSchema,
+  locationMarkerSchema, locationMarkersSchema,
+  ok, fieldSchema, fieldUpdateSchema, idParams,
   nodeSchema, nodeUpdateSchema, prefixSchema, prefixUpdateSchema, statusSchema,
   statusUpdateSchema, typeTemplateSchema,
 } from './schemas.js';
@@ -8,12 +9,16 @@ import { parse, badRequest } from '../lib/utils.js';
 import {
   createCodeType, createField, createNode, createPrefix, createStatus, createType, deleteCodeType,
   deleteField, deleteNode, deletePrefix, deleteStatus, deleteType, getTypeTemplate, listCodeTypes,
-  listFields, listNodes, listPrefixes, listStatuses, listTypes, replaceTypeTemplate, updateCodeType,
+  listFields, listNodes, listPrefixes, listStatuses, listTypes, placePlanMarkers,
+  renameCodeTypeWithPrefix, replaceTypeTemplate, updateCodeType,
   updateField, updateNode, updatePrefix, updateStatus, updateType,
 } from '../services/dictionaryService.js';
 import {
   buildAreaLocationTemplate, exportAreaLocations, importAreaLocations,
 } from '../services/areaLocationExcel.js';
+import {
+  bindLocationMarker, getFloorPlansForLocations, linkMarkersToLocation, setLocationMarkers,
+} from '../services/floorPlanService.js';
 
 function stamp() {
   return new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -41,6 +46,11 @@ export async function dictionaryRoutes(app) {
     const { id } = parse(idParams, request.params);
     const data = parse(codeTypeUpdateSchema, request.body);
     return ok(await updateCodeType(app.db, id, data));
+  });
+  app.post('/api/admin/code-types/:id/rename-prefix', routeOpts, async (request) => {
+    const { id } = parse(idParams, request.params);
+    const data = parse(codeTypeRenameSchema, request.body);
+    return ok(await renameCodeTypeWithPrefix(app.db, id, data));
   });
   app.delete('/api/admin/code-types/:id', routeOpts, async (request) => {
     const { id } = parse(idParams, request.params);
@@ -84,6 +94,23 @@ export async function dictionaryRoutes(app) {
       return ok(await listNodes(app.db, table));
     });
     app.post(`/api/admin/${table}`, routeOpts, async (request, reply) => {
+      if (table === 'locations') {
+        const { floorPlanMarkers, ...node } = parse(createLocationSchema, request.body);
+        const data = parse(nodeSchema, node);
+        const created = await createNode(app.db, table, data);
+        const linked = await linkMarkersToLocation(app.db, created.id);
+        if (!floorPlanMarkers?.length && linked === 0) {
+          reply.code(201);
+          return ok(created);
+        }
+        if (floorPlanMarkers?.length) {
+          const markers = await placePlanMarkers(app.db, request.user, floorPlanMarkers, created.id, created.areaId);
+          reply.code(201);
+          return ok({ ...created, floorPlanMarkers: markers });
+        }
+        reply.code(201);
+        return ok(created);
+      }
       const data = parse(nodeSchema, request.body);
       reply.code(201);
       return ok(await createNode(app.db, table, data));
@@ -91,8 +118,28 @@ export async function dictionaryRoutes(app) {
     app.patch(`/api/admin/${table}/:id`, routeOpts, async (request) => {
       const { id } = parse(idParams, request.params);
       const data = parse(nodeUpdateSchema, request.body);
-      return ok(await updateNode(app.db, table, id, data));
+      const updated = await updateNode(app.db, table, id, data);
+      if (table === 'locations') await linkMarkersToLocation(app.db, id);
+      return ok(updated);
     });
+    if (table === 'locations') {
+      app.get('/api/admin/locations/:id/floor-plan-markers', routeOpts, async (request) => {
+        const { id } = parse(idParams, request.params);
+        const map = await getFloorPlansForLocations(app.db, [id]);
+        return ok(map.get(Number(id)) || []);
+      });
+      app.put('/api/admin/locations/:id/floor-plan-markers', routeOpts, async (request) => {
+        const { id } = parse(idParams, request.params);
+        const { markers } = parse(locationMarkersSchema, request.body);
+        return ok(await setLocationMarkers(app.db, request.user, id, markers));
+      });
+      app.post('/api/admin/locations/:id/floor-plan-markers', routeOpts, async (request, reply) => {
+        const { id } = parse(idParams, request.params);
+        const data = parse(locationMarkerSchema, request.body);
+        reply.code(201);
+        return ok(await bindLocationMarker(app.db, request.user, id, data));
+      });
+    }
     app.delete(`/api/admin/${table}/:id`, routeOpts, async (request) => {
       const { id } = parse(idParams, request.params);
       return ok(await deleteNode(app.db, table, id));

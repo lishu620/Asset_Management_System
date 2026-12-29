@@ -51,6 +51,13 @@
         </template>
       </el-table-column>
       <el-table-column prop="sortOrder" label="排序值" width="100" align="center" />
+      <el-table-column label="平面图" width="90" align="center">
+        <template #default="{ row }">
+          <el-button link type="primary" size="small" @click="openPlanDialog(row)">
+            {{ planLinkCount(row.id) ? `已标注 ${planLinkCount(row.id)}` : '定位' }}
+          </el-button>
+        </template>
+      </el-table-column>
       <el-table-column label="操作" width="150" align="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
@@ -96,15 +103,52 @@
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="planDialogVisible" :title="`平面图定位 · ${planTarget?.name || ''}`" width="820px" destroy-on-close>
+      <div v-if="planTarget" class="plan-dialog">
+        <div v-if="planTarget.areaId == null" class="plan-warning">
+          该位置尚未归属区域，请先编辑位置选择所属区域。
+        </div>
+        <template v-else>
+          <div class="plan-toolbar">
+            <el-select v-model="planChoice" placeholder="选择该区域的平面图" style="width: 280px" @change="loadPlanForDialog">
+              <el-option v-for="p in areaPlans" :key="p.id" :label="`${p.title}${p.isPublished ? '' : '（未发布）'}`" :value="p.id" />
+            </el-select>
+            <el-button :type="planPlacing ? 'warning' : 'primary'" :disabled="!planChoice" @click="togglePlanPlacing">
+              <el-icon><Location /></el-icon>{{ planPlacing ? '取消放置' : '在平面图上点击定位' }}
+            </el-button>
+            <span class="plan-tip">已有标注点可拖动调整；也可直接点图上任意位置。</span>
+          </div>
+          <FloorPlanCanvas
+            v-if="planChoice"
+            :markers="dialogMarkers"
+            :image-url="dialogImageUrl"
+            :active-id="dialogMarkerId"
+            interactive
+            :placing="planPlacing ? { label: planTarget.name } : null"
+            :show-unlinked="true"
+            @place="onPlanPlace"
+            @move="onPlanMove"
+            @select="onPlanSelect"
+          />
+          <p v-else class="plan-tip">该区域还没有平面图，请到“基础配置 → 平面图”上传。</p>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="planDialogVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { dictApi } from '@/api/index.js';
+import { dictApi, floorPlanApi } from '@/api/index.js';
+import FloorPlanCanvas from '@/components/FloorPlanCanvas.vue';
 import { useMetaStore } from '@/stores/meta.js';
 import { buildTree } from '@/utils/index.js';
+import { resolveApiUrl } from '@/utils/runtime.js';
 
 const meta = useMetaStore();
 const areas = ref([]);
@@ -121,7 +165,95 @@ const rules = {
   name: [{ required: true, message: '请输入位置名称', trigger: 'blur' }],
 };
 
+const planDialogVisible = ref(false);
+const planTarget = ref(null);
+const areaPlans = ref([]);
+const planChoice = ref(null);
+const planDetail = ref(null);
+const planPlacing = ref(false);
+const dialogMarkerId = ref(null);
+const linksByLocation = ref(new Map());
+
 const areaTree = computed(() => buildTree(areas.value));
+const dialogMarkers = computed(() => planDetail.value?.markers || []);
+const dialogImageUrl = computed(() => (planDetail.value ? resolveApiUrl(floorPlanApi.imageUrl(planDetail.value.id, { admin: true })) : ''));
+
+function planLinkCount(locationId) {
+  return linksByLocation.value.get(Number(locationId))?.length || 0;
+}
+
+async function loadPlanLinks() {
+  // 列表里只展示每个位置已在多少张图上标注
+  try {
+    const plans = await floorPlanApi.list();
+    const entries = new Map();
+    await Promise.all(plans.map(async (plan) => {
+      const detail = await floorPlanApi.detail(plan.id).catch(() => null);
+      for (const marker of detail?.markers || []) {
+        if (!marker.locationId) continue;
+        const list = entries.get(Number(marker.locationId)) || [];
+        list.push({ floorPlanId: plan.id, markerId: marker.id });
+        entries.set(Number(marker.locationId), list);
+      }
+    }));
+    linksByLocation.value = entries;
+  } catch {
+    // 平面图为可选功能，读取失败不影响位置管理
+  }
+}
+
+async function openPlanDialog(row) {
+  planTarget.value = row;
+  planDialogVisible.value = true;
+  planPlacing.value = false;
+  dialogMarkerId.value = null;
+  planDetail.value = null;
+  planChoice.value = null;
+  if (row.areaId == null) return;
+  const all = await floorPlanApi.list().catch(() => []);
+  areaPlans.value = all.filter((p) => Number(p.areaId) === Number(row.areaId));
+  planChoice.value = areaPlans.value[0]?.id ?? null;
+  await loadPlanForDialog();
+}
+
+async function loadPlanForDialog() {
+  if (!planChoice.value) { planDetail.value = null; return; }
+  planDetail.value = await floorPlanApi.detail(planChoice.value).catch(() => null);
+  const mine = (planDetail.value?.markers || []).find((m) => Number(m.locationId) === Number(planTarget.value?.id));
+  dialogMarkerId.value = mine?.id ?? null;
+}
+
+function togglePlanPlacing() {
+  planPlacing.value = !planPlacing.value;
+}
+
+async function onPlanPlace({ x, y }) {
+  try {
+    const marker = await floorPlanApi.addMarker(planChoice.value, {
+      label: planTarget.value.name, locationId: planTarget.value.id, x, y,
+    });
+    dialogMarkerId.value = marker.id;
+    planPlacing.value = false;
+    ElMessage.success('已在该位置添加平面图标注');
+  } catch (err) {
+    ElMessage.error(err?.message || '标注失败');
+  }
+  await loadPlanForDialog();
+  await loadPlanLinks();
+}
+
+async function onPlanMove({ id, x, y }) {
+  try {
+    await floorPlanApi.updateMarker(planChoice.value, id, { x, y });
+    await loadPlanForDialog();
+  } catch (err) {
+    ElMessage.error(err?.message || '移动失败');
+  }
+}
+
+function onPlanSelect(marker) {
+  dialogMarkerId.value = marker?.id ?? null;
+}
 const areaMap = computed(() => new Map(areas.value.map((a) => [Number(a.id), a])));
 const unassignedCount = computed(() => locations.value.filter((l) => l.areaId == null).length);
 const filteredLocations = computed(() => {
@@ -184,6 +316,7 @@ async function save() {
     }
     dialogVisible.value = false;
     await Promise.all([load(), meta.fetch(true)]);
+    await loadPlanLinks();
   } catch {
     // 拦截器提示
   } finally {
@@ -200,9 +333,10 @@ async function remove(row) {
     );
   } catch { return; }
   try {
-    await dictApi.deleteNode('locations', row.id);
-    ElMessage.success('位置已删除');
+    const result = await dictApi.deleteNode('locations', row.id);
+    ElMessage.success(result?.unlinkedMarkers ? `位置已删除，平面图上的 ${result.unlinkedMarkers} 个标注已变为未关联` : '位置已删除');
     await Promise.all([load(), meta.fetch(true)]);
+    await loadPlanLinks();
   } catch {
     // 拦截器提示
   }
@@ -214,6 +348,7 @@ function onAreaLocationsChanged() {
 
 onMounted(() => {
   load();
+  loadPlanLinks();
   window.addEventListener('area-locations:changed', onAreaLocationsChanged);
 });
 onUnmounted(() => {
@@ -237,6 +372,10 @@ onUnmounted(() => {
 .dash { color: var(--muted-light); }
 .unassigned { font-size: 11px; color: #b45309; background: #fffbeb; border: 1px solid #fde68a; padding: 1px 6px; border-radius: 4px; }
 .config-empty { padding: 30px; text-align: center; color: var(--muted-light); font-size: 12px; }
+.plan-dialog { display: flex; flex-direction: column; gap: 12px; }
+.plan-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.plan-tip { font-size: 11.5px; color: var(--muted-light); }
+.plan-warning { padding: 10px 12px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #b45309; font-size: 12px; }
 .panel-note { margin: 13px 2px 0; font-size: 10.5px; color: var(--muted-light); line-height: 1.6; }
 @media (max-width: 720px) {
   .panel-toolbar { flex-direction: column; }

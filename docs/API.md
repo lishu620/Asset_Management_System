@@ -33,6 +33,10 @@
 | GET | `/public/groups/:id` | 资产组成员与主设备 |
 | GET | `/public/stats` | 总数、状态/类型/部门/区域分布、资产组数、财务编号组数 |
 | GET | `/public/attachments/:id/content` | 照片内容（仅已绑定未删除资产的照片） |
+| GET | `/public/floorplans` | 已发布平面图列表（含区域、标注点数） |
+| GET | `/public/floorplans/:id` | 已发布平面图详情（含标注点、每个标注点的资产数） |
+| GET | `/public/floorplans/:id/image` | 平面图底图（仅已发布） |
+| GET | `/public/locations/:id/floorplans` | 某位置所在的已发布平面图与标注点 |
 
 资产列表参数：
 
@@ -41,6 +45,7 @@
 | `keyword` | 内部编号、名称、财务编号、型号模糊搜索 |
 | `statusIds` | 状态 ID，多值可用逗号或重复参数 |
 | `typeIds` | 资产类型 ID，多值 |
+| `codeTypeIds` | 编号类型 ID，多值 |
 | `departmentId` / `areaId` | 部门/区域树节点 ID；自动包含全部下级 |
 | `locationId` | 位置 ID；如同时传 `areaId`，位置应属于该区域 |
 | `financeCode` | 财务编号精确匹配 |
@@ -55,7 +60,7 @@
 | GET | `/secure/assets/:id/history` | 登录 | 操作履历；`page,pageSize` |
 | GET | `/secure/attachments/:id/content` | 登录 | 任意附件内容；文件类强制下载 |
 | GET | `/admin/assets/:id` | 登录 | 与公开详情一致（管理端使用） |
-| GET | `/admin/assets/export` | 操作员 | 导出 xlsx；支持与列表相同的筛选参数 |
+| GET | `/admin/assets/export` | 操作员 | 导出 xlsx；支持与列表相同的筛选参数；`?format=institution-2026` 导出机构台账格式 |
 | GET | `/admin/assets/import-template` | 操作员 | 下载导入模板 |
 
 ## 资产写入（仅操作员）
@@ -68,6 +73,7 @@
 {
   "mode": "auto",
   "prefixId": 1,
+  "codeTypeId": 1,
   "name": "财务部主机 · 张伟",
   "typeId": 1,
   "statusId": 1,
@@ -87,7 +93,8 @@
 
 - `mode=auto`：必须传 `prefixId`，系统生成内部编号。
 - `mode=suffix`：必须传 `prefixId` 与 `internalCodeSuffix`（纯数字，1-10 位），系统按前缀补零生成；如 `BG-DN-` + `0044` → `BG-DN-0044`。手工后缀大于当前流水号时自动推进流水号。
-- `mode=manual`：必须传 `internalCode`，全公司唯一；支持完整历史编号。
+- `mode=manual`：必须传 `internalCode`，在所选编号类型内唯一；支持完整历史编号。
+- `codeTypeId`：必填，编号类型（`/admin/code-types`）；内部编号只在同一编号类型内查重，不同编号类型可复用同一字符串。
 - `prefix` 允许大写字母、数字、短横线，长度 1-24，必须字母或数字开头。
 - `customFields`：只允许当前资产类型模板中的字段；必填字段不可为空。
 - `photoAttachmentIds`：先上传得到未绑定附件 ID，再随资产创建绑定。
@@ -101,7 +108,7 @@
 | PATCH | `/admin/assets/:id` | 可改名称、类型、状态、归属、型号、财务编号、备注、扩展字段；内部编号不可改 |
 | DELETE | `/admin/assets/:id` | 软删除；自动移出资产组并清空主设备；内部编号归档后可由新资产重新使用 |
 | POST | `/admin/assets/bulk-update` | `{ids,departmentId?,areaId?,locationId?,statusId?}`，只改选中资产，最多 500 台；仅改区域时会清空原位置 |
-| POST | `/admin/assets/import?prefixId=` | multipart 字段 `file`，`.xlsx`，最多 1000 行/10MB；逐行返回结果 |
+| POST | `/admin/assets/import?prefixId=&codeTypeId=` | multipart 字段 `file`，`.xlsx`，最多 1000 行/10MB；逐行返回结果 |
 | GET | `/admin/area-locations/template` | 操作员 | 下载区域/位置批量维护模板 |
 | GET | `/admin/area-locations/export` | 操作员 | 导出当前区域与位置（含可选门牌号） |
 | POST | `/admin/area-locations/import` | 操作员 | multipart 字段 `file`，`.xlsx`；批量新增、更新、删除区域/位置 |
@@ -110,7 +117,7 @@
 
 ### Excel 导入约定
 
-- 必填列：`资产名称`、`资产类型`、`资产状态`（需为启用状态）。
+- 必填列：`资产名称`、`资产类型`、`资产状态`（需为启用状态）；`编号类型` 填系统中的编号类型名称（如 电脑编号、打印机编号），留空时使用导入页 `codeTypeId`。
 - `内部编号` 与 `内部编号后缀` 二选一：
   - 完整编号：按完整值校验唯一性；
   - 仅数字后缀：使用导入页 `prefixId` 拼接并补零，例如 `BG-DN-` + `0044` → `BG-DN-0044`；未选前缀时该行失败。
@@ -146,6 +153,7 @@
 | 部门 | `/admin/departments`、`/admin/departments/:id` | GET / POST / PATCH / DELETE |
 | 区域 | `/admin/areas`、`/admin/areas/:id` | GET / POST / PATCH / DELETE |
 | 位置 | `/admin/locations`、`/admin/locations/:id` | GET / POST / PATCH / DELETE；创建/修改需传 `areaId`，可选 `doorNo` |
+| 编号类型 | `/admin/code-types`、`/admin/code-types/:id` | GET（含引用数）/ POST / PATCH / DELETE；`POST /admin/code-types/:id/rename-prefix` 按类型批量改前缀 |
 | 编号前缀 | `/admin/prefixes`、`/admin/prefixes/:id` | GET / POST / PATCH / DELETE |
 | 扩展字段 | `/admin/fields`、`/admin/fields/:id` | GET / POST / PATCH / DELETE |
 | 类型模板 | `/admin/types/:id/fields` | GET / PUT（整表替换） |
@@ -168,6 +176,31 @@
 | DELETE | `/admin/groups/:id/members/:assetId` | 移出成员；不移除资产 |
 | POST | `/admin/groups/:id/primary` | `{assetId}`，必须是本组成员 |
 
+## 平面图与标注（仅操作员写入）
+
+平面图底图挂在区域下，标注点用 0~1 的比例坐标表示位置，可关联到“位置”（房间），资产按位置自动落在标注点上。
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/admin/floorplans` | 操作员 | 平面图列表（含区域、标注点数、发布状态） |
+| GET | `/admin/floorplans/:id` | 操作员 | 详情，含全部标注点与每个标注点的资产数 |
+| GET | `/admin/floorplans/:id/image` | 操作员 | 底图（未发布的也可查看） |
+| POST | `/admin/floorplans` | 操作员 | multipart：`file`（PNG/JPG/WebP，≤20MB）、`areaId`、`title`、`isPublished`；同区域标题唯一 |
+| PATCH | `/admin/floorplans/:id` | 操作员 | 改 `title` / `isPublished`；改 `areaId` 前必须先清空该图上的标注点 |
+| DELETE | `/admin/floorplans/:id` | 操作员 | 删除平面图、其标注点与底图文件 |
+| POST | `/admin/floorplans/:id/markers` | 操作员 | `{label,locationId?,x,y}`；`locationId` 必须属于平面图所在区域；同名标注 409 |
+| PATCH | `/admin/floorplans/:planId/markers/:id` | 操作员 | 改名称、坐标、关联位置；可传 `planId` 同区域内换图 |
+| DELETE | `/admin/floorplans/:planId/markers/:id` | 操作员 | 删除标注点（不影响位置与资产） |
+| GET | `/admin/locations/:id/floor-plan-markers` | 操作员 | 该位置挂在不同平面图上的标注点 |
+| POST | `/admin/locations/:id/floor-plan-markers` | 操作员 | `{floorPlanId,x,y}` 在指定图上为该位置打点；已有则只更新坐标 |
+| PUT | `/admin/locations/:id/floor-plan-markers` | 操作员 | `{markers:[...]}` 整表替换该位置的标注点 |
+
+- 坐标 `x`/`y` 为 0~1 的比例值，前端按图片实际尺寸换算，换分辨率不影响位置。
+- 标注名与同区域内的位置同名、且该位置尚未被标注过时，系统自动关联，操作员只需在图上写房间名。
+- 新建/编辑位置时若同区域有同名未关联标注，会自动挂上（`floor-plan-markers` 随位置一起保存）。
+- 匿名端只能看到 `isPublished=true` 的平面图；未发布的平面图其上标注对匿名不可见。
+- 仅支持 PNG / JPG / WebP 底图；SVG 不接受（可内嵌脚本，有 XSS 风险）。
+
 ## 用户管理（仅管理员）
 
 | 方法 | 路径 | 说明 |
@@ -189,7 +222,11 @@
 | `UNAUTHORIZED` / `INVALID_CREDENTIALS` | 401 | 未登录 / 账号密码错误 |
 | `FORBIDDEN` | 403 | 角色权限不足或账号停用 |
 | `NOT_FOUND` | 404 | 数据不存在 |
-| `INTERNAL_CODE_EXISTS` | 409 | 内部编号已被在用资产占用；已删除资产的编号可重新使用 |
+| `INTERNAL_CODE_EXISTS` | 409 | 内部编号已被同编号类型的在用资产占用；已删除资产的编号可重新使用 |
+| `CODE_TYPE_EXISTS` / `CODE_TYPE_IN_USE` / `CODE_TYPE_LAST` | 409 | 编号类型重名 / 已被资产引用不能删除 / 至少保留一个编号类型 |
+| `MARKER_EXISTS` | 409 | 同一平面图上已有同名标注 |
+| `FLOOR_PLAN_EXISTS` | 409 | 同一区域下已存在同名平面图 |
+| `FLOOR_PLAN_HAS_MARKERS` | 409 | 平面图上已有标注点，不能更换所属区域 |
 | `STATUS_IN_USE` / `NODE_IN_USE` / `FIELD_IN_USE` / `PREFIX_IN_USE` / `ASSET_TYPE_IN_USE` | 409 | 字典被引用，禁止删除 |
 | `LOCATION_AREA_LOCKED` | 409 | 已被资产/资产组使用的位置不允许变更区域 |
 | `ASSET_IN_OTHER_GROUP` / `GROUP_NOT_EMPTY` | 409 | 资产组约束冲突 |

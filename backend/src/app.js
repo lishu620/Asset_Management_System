@@ -14,6 +14,7 @@ import { attachmentRoutes } from './routes/attachments.js';
 import { dictionaryRoutes } from './routes/dictionaries.js';
 import { groupRoutes } from './routes/groups.js';
 import { userRoutes } from './routes/users.js';
+import { floorPlanRoutes } from './routes/floorPlans.js';
 import { ok } from './routes/schemas.js';
 
 export async function createApp({ config, db, storage, logger }) {
@@ -83,6 +84,7 @@ export async function createApp({ config, db, storage, logger }) {
   await dictionaryRoutes(app);
   await groupRoutes(app);
   await userRoutes(app);
+  await floorPlanRoutes(app);
 
   app.setNotFoundHandler((request, reply) => {
     reply.code(404).send({

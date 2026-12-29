@@ -339,6 +339,35 @@ const migrations = [
       }
     },
   },
+  {
+    name: '007_floor_plans',
+    async up(knex) {
+      // 机构平面图：每张图是一张底图（附件 table 中 kind=floorplan），标注点把位置链接到图上坐标。
+      await knex.schema.createTable('floor_plans', (t) => {
+        t.bigIncrements('id').primary();
+        t.bigInteger('area_id').unsigned().notNullable().references('id').inTable('areas').onDelete('RESTRICT');
+        t.string('title', 64).notNullable();
+        t.bigInteger('attachment_id').unsigned().notNullable().references('id').inTable('attachments').onDelete('RESTRICT');
+        t.boolean('is_published').notNullable().defaultTo(false);
+        t.bigInteger('created_by').unsigned().nullable().references('id').inTable('users').onDelete('SET NULL');
+        t.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+        t.timestamp('updated_at').notNullable().defaultTo(knex.fn.now());
+        t.index(['area_id'], 'idx_floor_plans_area');
+      });
+      await knex.schema.createTable('floor_plan_markers', (t) => {
+        t.bigIncrements('id').primary();
+        t.bigInteger('floor_plan_id').unsigned().notNullable().references('id').inTable('floor_plans').onDelete('CASCADE');
+        t.string('label', 64).notNullable();
+        t.decimal('x', 7, 5).notNullable();
+        t.decimal('y', 7, 5).notNullable();
+        t.integer('sort_order').notNullable().defaultTo(0);
+        // 标注跟随的位置（若该位置之后被删除，标注变为“未关联”并保留在图上）
+        t.bigInteger('location_id').unsigned().nullable().references('id').inTable('locations').onDelete('SET NULL');
+        t.bigInteger('created_by').unsigned().nullable().references('id').inTable('users').onDelete('SET NULL');
+        t.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+      });
+    },
+  },
 ];
 
 export const defaultStatuses = [

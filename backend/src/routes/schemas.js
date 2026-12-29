@@ -157,6 +157,75 @@ export const codeTypeUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 }).refine((v) => Object.keys(v).length > 0, '没有需要修改的内容');
 
+const markerCoord = z.coerce.number().min(0, '坐标需为 0~1 之间的比例值').max(1, '坐标需为 0~1 之间的比例值');
+
+export const codeTypeRenameSchema = z.object({
+  name: z.string().trim().min(1).max(32),
+  from: z.string().trim().min(1).max(16),
+  to: z.string().trim().min(1).max(16),
+});
+
+export const createLocationSchema = nodeSchema.extend({
+  // 新建位置时可直接在平面图上标出（id 为平面图 ID，x/y 为 0~1 相对坐标）。
+  floorPlanMarkers: z.array(z.object({
+    id: z.coerce.number().int().positive(),
+    label: z.string().trim().max(64).optional(),
+    x: markerCoord,
+    y: markerCoord,
+  })).max(50).optional(),
+});
+
+export const locationMarkersSchema = z.object({
+  markers: z.array(z.object({
+    id: z.coerce.number().int().positive().optional(),
+    floorPlanId: z.coerce.number().int().positive().optional(),
+    x: markerCoord,
+    y: markerCoord,
+  })).max(20),
+});
+
+export const locationMarkerSchema = z.object({
+  floorPlanId: z.coerce.number().int().positive(),
+  x: markerCoord,
+  y: markerCoord,
+});
+
+// multipart 表单字段一律是字符串，布尔值需从 "true"/"false"/"1"/"0" 解析。
+const formBoolean = z.preprocess((v) => {
+  if (v === undefined) return undefined;
+  if (typeof v === 'string') return ['true', '1', 'yes', 'on'].includes(v.toLowerCase());
+  return v;
+}, z.boolean());
+
+export const floorPlanSchema = z.object({
+  title: z.string().trim().min(1, '平面图名称不能为空').max(64),
+  areaId: z.coerce.number().int().positive(),
+  isPublished: formBoolean.optional(),
+});
+
+export const floorPlanUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(64).optional(),
+  areaId: z.coerce.number().int().positive().optional(),
+  isPublished: formBoolean.optional(),
+}).refine((v) => Object.keys(v).length > 0, '没有需要修改的内容');
+
+export const markerSchema = z.object({
+  label: z.string().trim().max(64).optional(),
+  locationId: nullableBodyId,
+  x: markerCoord,
+  y: markerCoord,
+  sortOrder: z.coerce.number().int().min(0).max(99999).optional(),
+});
+
+export const markerUpdateSchema = z.object({
+  label: z.string().trim().min(1, '标注名称不能为空').max(64).optional(),
+  planId: z.coerce.number().int().positive().optional(),
+  locationId: nullableBodyId,
+  x: markerCoord.optional(),
+  y: markerCoord.optional(),
+  sortOrder: z.coerce.number().int().min(0).max(99999).optional(),
+}).refine((v) => Object.keys(v).length > 0, '没有需要修改的内容');
+
 export const prefixSchema = z.object({
   prefix: z.string().trim().min(1).max(16),
   nextSeq: z.coerce.number().int().min(1).optional(),

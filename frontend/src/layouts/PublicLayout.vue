@@ -14,6 +14,7 @@
           <router-link to="/" class="nav-link" :class="{ active: route.name === 'portal' }">资产台账</router-link>
           <router-link to="/stats" class="nav-link" :class="{ active: route.name === 'public-stats' }">统计分析</router-link>
           <router-link to="/groups" class="nav-link" :class="{ active: route.name === 'public-groups' }">套视图</router-link>
+          <router-link to="/floorplans" class="nav-link" :class="{ active: route.name === 'public-floorplans' }">平面图</router-link>
         </nav>
 
         <div class="header-actions">
@@ -38,6 +39,9 @@
         </router-link>
         <router-link to="/groups" class="mobile-link" :class="{ active: route.name === 'public-groups' }">
           <el-icon><Collection /></el-icon>套视图
+        </router-link>
+        <router-link to="/floorplans" class="mobile-link" :class="{ active: route.name === 'public-floorplans' }">
+          <el-icon><MapLocation /></el-icon>平面图
         </router-link>
       </nav>
     </header>

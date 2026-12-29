@@ -202,7 +202,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import AssetFilters from '@/components/AssetFilters.vue';
 import AssetTable from '@/components/AssetTable.vue';
@@ -217,6 +217,7 @@ import {
 } from '@/utils/assetPrint.js';
 
 const router = useRouter();
+const route = useRoute();
 const meta = useMetaStore();
 
 const stats = ref(null);
@@ -229,14 +230,21 @@ const filters = ref({
   departmentId: null,
   areaId: null,
   locationId: null,
+  codeTypeIds: [],
 });
+// 从平面图房间跳转过来时带上 locationId / areaId 直接筛选。
+for (const key of ['locationId', 'areaId']) {
+  const value = Number(route.query[key]);
+  if (Number.isInteger(value) && value > 0) filters.value[key] = value;
+}
 const hasFilters = computed(() =>
   Boolean(filters.value.keyword) ||
   filters.value.statusIds.length > 0 ||
   filters.value.typeIds.length > 0 ||
   filters.value.departmentId != null ||
   filters.value.areaId != null ||
-  filters.value.locationId != null,
+  filters.value.locationId != null ||
+  filters.value.codeTypeIds.length > 0,
 );
 
 const rows = ref([]);
