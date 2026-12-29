@@ -292,7 +292,7 @@ docker run --rm -v assetmanagementsystem_minio_data:/data -v "$PWD":/backup alpi
 
 推送到 `main` 或打 `v*` 标签时，GitHub Actions（[.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml)）自动构建并推送镜像到 GitHub Container Registry：
 
-- `ghcr.io/lishu620/asset_management_system-backend:latest`（另有 `:main`、`:sha-xxxxxxx`、`:v1.5.0`）
+- `ghcr.io/lishu620/asset_management_system-backend:latest`（另有 `:main`、`:sha-xxxxxxx`，打 `v*` 标签后还有 `:1.5.0`）
 - `ghcr.io/lishu620/asset_management_system-frontend:latest`
 
 首次使用前，确认仓库的 Package 可见性（私有仓库需 `docker login ghcr.io`；公开仓库可直接拉取）。
@@ -315,7 +315,7 @@ docker compose -f docker-compose.prod.yml ps
 curl -s http://127.0.0.1:8080/api/health      # 返回体的 version 即当前运行的镜像版本
 ```
 
-**回滚**：在 `.env` 中把 `AMS_TAG` 改为要回退的版本（如 `AMS_TAG=v1.5.0` 或 `AMS_TAG=sha-1d809f8`），再 `pull && up -d`。
+**回滚**：在 `.env` 中把 `AMS_TAG` 改为要回退的提交（如 `AMS_TAG=sha-f2b418b`），再 `pull && up -d`；打 `v*` 标签发布后也可用 `AMS_TAG=1.5.0`。
 
 > 前后端版本需保持一致，`AMS_TAG` 会同时作用于两个镜像；版本标签只在打 `v*` 标签或推送到 `main` 时生成。
 
