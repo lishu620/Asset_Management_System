@@ -42,6 +42,9 @@
           <template v-else-if="col.key === 'internalCode'">
             <span class="code-text mono">{{ row.internalCode }}</span>
           </template>
+          <template v-else-if="col.value">
+            <span class="cell-text" :title="columnCellValue(row, col)">{{ columnCellValue(row, col) || '—' }}</span>
+          </template>
 
           <template v-else-if="col.key === 'name'">
             <span class="asset-name" :title="row.name">{{ row.name }}</span>
@@ -109,7 +112,7 @@
 
 <script setup>
 import { ref, watch } from 'vue';
-import { locationLabel, statusStyle } from '@/utils/index.js';
+import { columnCellValue, locationLabel, statusStyle } from '@/utils/index.js';
 import { resolveApiUrl } from '@/utils/runtime.js';
 
 const props = defineProps({

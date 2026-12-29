@@ -367,6 +367,99 @@ export async function deleteType(db, id) {
   return { deleted: true };
 }
 
+// ---- 编号类型：内部编号在编号类型内唯一，财务编号跨类型可重复 ----
+function mapCodeType(row, assetCount) {
+  return {
+    id: Number(row.id),
+    name: row.name,
+    code: row.code,
+    sortOrder: Number(row.sort_order),
+    isActive: asBool(row.is_active),
+    assetCount: assetCount === undefined ? undefined : Number(assetCount),
+  };
+}
+
+export async function assertCodeType(db, id, { requireActive = true } = {}) {
+  const value = Number(id);
+  if (!Number.isInteger(value) || value <= 0) throw badRequest('编号类型无效');
+  const row = await db('code_types').where({ id: value }).first();
+  if (!row) throw notFound('编号类型不存在');
+  if (requireActive && !asBool(row.is_active)) throw badRequest(`编号类型“${row.name}”已停用`);
+  return row;
+}
+
+export async function listCodeTypes(db, { withCounts = false } = {}) {
+  const rows = await db('code_types').orderBy([{ column: 'sort_order' }, { column: 'id' }]);
+  if (!withCounts) return rows.map((row) => mapCodeType(row));
+  const counts = await db('assets')
+    .select('code_type_id')
+    .count({ c: '*' })
+    .groupBy('code_type_id');
+  const countMap = new Map(counts.map((r) => [Number(r.code_type_id), Number(r.c)]));
+  return rows.map((row) => mapCodeType(row, countMap.get(Number(row.id)) || 0));
+}
+
+async function assertUniqueCodeTypeName(db, name, excludeId) {
+  const dupQuery = db('code_types').whereRaw('LOWER(name) = ?', [name.toLowerCase()]);
+  if (excludeId) dupQuery.whereNot('id', excludeId);
+  const dup = await dupQuery.first();
+  if (dup) throw conflict('编号类型名称已存在', 'CODE_TYPE_EXISTS');
+}
+
+export async function createCodeType(db, input) {
+  const name = String(input.name || '').trim();
+  if (!name) throw badRequest('编号类型名称不能为空');
+  if (name.length > 32) throw badRequest('编号类型名称最长 32 个字符');
+  await assertUniqueCodeTypeName(db, name);
+  const [id] = await db('code_types').insert({
+    name,
+    code: trimOrNull(input.code) ? String(input.code).trim().toUpperCase().slice(0, 16) : null,
+    sort_order: input.sortOrder ?? 0,
+    is_active: input.isActive ?? true,
+  });
+  return mapCodeType(await db('code_types').where({ id }).first(), 0);
+}
+
+export async function updateCodeType(db, id, input) {
+  const existing = await db('code_types').where({ id }).first();
+  if (!existing) throw notFound('编号类型不存在');
+  const patch = {};
+  if (input.name !== undefined) {
+    const name = String(input.name).trim();
+    if (!name) throw badRequest('编号类型名称不能为空');
+    if (name.length > 32) throw badRequest('编号类型名称最长 32 个字符');
+    await assertUniqueCodeTypeName(db, name, id);
+    patch.name = name;
+  }
+  if (input.code !== undefined) {
+    patch.code = trimOrNull(input.code) ? String(input.code).trim().toUpperCase().slice(0, 16) : null;
+  }
+  if (input.sortOrder !== undefined) patch.sort_order = input.sortOrder;
+  if (input.isActive !== undefined) patch.is_active = input.isActive;
+  if (Object.keys(patch).length) {
+    await db('code_types').where({ id }).update({ ...patch, updated_at: dbDate() });
+  }
+  const used = await db('assets').where({ code_type_id: id }).count({ c: '*' }).first();
+  return mapCodeType(await db('code_types').where({ id }).first(), Number(used.c));
+}
+
+export async function deleteCodeType(db, id) {
+  const existing = await db('code_types').where({ id }).first();
+  if (!existing) throw notFound('编号类型不存在');
+  const total = await db('code_types').count({ c: '*' }).first();
+  if (Number(total.c) <= 1) throw conflict('至少需要保留一个编号类型', 'CODE_TYPE_LAST');
+  const used = await db('assets').where({ code_type_id: id }).count({ c: '*' }).first();
+  if (Number(used.c) > 0) {
+    throw conflict(
+      `该编号类型已被 ${used.c} 台资产使用（含已软删除资产），不能删除。可将其停用，停用后不会出现在新建/导入选项中。`,
+      'CODE_TYPE_IN_USE',
+      { assetCount: Number(used.c) },
+    );
+  }
+  await db('code_types').where({ id }).delete();
+  return { deleted: true };
+}
+
 export function mapPrefix(row) {
   const seq = String(Number(row.next_seq)).padStart(Number(row.pad_width), '0');
   return {

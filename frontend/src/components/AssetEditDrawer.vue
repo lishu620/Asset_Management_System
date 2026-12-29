@@ -92,6 +92,20 @@
               </el-select>
             </el-form-item>
 
+            <el-form-item v-if="!isEdit" label="编号类型" prop="codeTypeId">
+              <el-select v-model="form.codeTypeId" placeholder="选择编号类型" popper-class="asset-form-popper" style="width: 100%">
+                <el-option
+                  v-for="t in codeTypeOptions"
+                  :key="t.id"
+                  :label="t.isActive ? t.name : `${t.name}（已停用）`"
+                  :value="t.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-else label="编号类型">
+              <el-input :model-value="detail?.codeType?.name || '—'" disabled />
+            </el-form-item>
+
             <el-form-item v-if="!isEdit" label="内部编号方式" class="span-2">
               <div class="code-mode">
                 <el-select
@@ -150,7 +164,7 @@
                 <el-form-item v-else prop="internalCode" class="inline-form-item">
                   <el-input
                     :model-value="form.internalCode"
-                    placeholder="例如：ZC0012 或 BG-DN-0044（全公司唯一，创建后不可修改）"
+                    placeholder="例如：ZC0012、BG-DN-0044、IN-20-06-069(计算)（同编号类型内唯一，创建后不可修改）"
                     maxlength="64"
                     autocapitalize="characters"
                     autocorrect="off"
@@ -170,7 +184,7 @@
 
             <el-form-item v-else label="内部编号">
               <el-input :model-value="detail?.internalCode" disabled />
-              <div class="field-hint">内部编号对在用资产唯一，创建后不可修改；删除后编号可重新使用。</div>
+              <div class="field-hint">内部编号在同一编号类型内唯一，创建后不可修改；删除后编号可重新使用。</div>
             </el-form-item>
 
             <el-form-item label="财务编号">
@@ -462,6 +476,7 @@ const form = reactive({
   internalCodeSuffix: '',
   name: '',
   typeId: null,
+  codeTypeId: null,
   statusId: null,
   departmentId: null,
   areaId: null,
@@ -475,6 +490,9 @@ const customValues = reactive({});
 const rules = computed(() => ({
   name: [{ required: true, message: '请输入资产名称', trigger: 'blur' }],
   typeId: [{ required: true, message: '请选择资产类型', trigger: 'change' }],
+  codeTypeId: !isEdit.value
+    ? [{ required: true, message: '请选择编号类型', trigger: 'change' }]
+    : [],
   statusId: [{ required: true, message: '请选择资产状态', trigger: 'change' }],
   prefixId: !isEdit.value && form.mode !== 'manual'
     ? [{ required: true, message: '请选择编号前缀', trigger: 'change' }]
@@ -489,8 +507,8 @@ const rules = computed(() => ({
     ? [
         { required: true, message: '请输入内部编号', trigger: 'blur' },
         {
-          pattern: /^[A-Z0-9][A-Z0-9_-]{1,63}$/,
-          message: '只能包含字母、数字、下划线、中划线，且以字母或数字开头',
+          pattern: /^[A-Z0-9_.\/()（）\u4e00-\u9fa5]{1,64}$/,
+          message: '1-64 位，可含字母、数字、下划线、中划线、点、斜杠、括号和中文，不能有空格',
           trigger: 'blur',
         },
       ]
@@ -504,6 +522,14 @@ const typeOptions = computed(() => {
   const list = [...meta.activeAssetTypes];
   if (isEdit.value && detail.value) {
     const current = meta.assetTypes.find((type) => Number(type.id) === Number(detail.value.type.id));
+    if (current && !list.some((type) => Number(type.id) === Number(current.id))) list.push(current);
+  }
+  return list;
+});
+const codeTypeOptions = computed(() => {
+  const list = [...meta.activeCodeTypes];
+  if (isEdit.value && detail.value?.codeType) {
+    const current = meta.codeTypes.find((type) => Number(type.id) === Number(detail.value.codeType.id));
     if (current && !list.some((type) => Number(type.id) === Number(current.id))) list.push(current);
   }
   return list;
@@ -594,6 +620,7 @@ function applyDraftToForm(record, identityPhotos) {
   form.internalCodeSuffix = payload.internalCodeSuffix || '';
   form.name = payload.name || '';
   form.typeId = payload.typeId ?? null;
+  form.codeTypeId = payload.codeTypeId ?? meta.activeCodeTypes[0]?.id ?? null;
   form.statusId = payload.statusId ?? null;
   form.departmentId = payload.departmentId ?? null;
   form.areaId = payload.areaId ?? null;
@@ -630,6 +657,7 @@ async function openDrawer() {
       throw new Error('离线时无法编辑已有资产，请联网后重试；仍可新增资产并保存到手机');
     }
     await meta.fetch();
+    if (offline.online) await meta.fetchCodeTypes();
     await loadPrefixes();
     if (isDraft.value) {
       const record = await getDraft(props.draftId);
@@ -647,6 +675,7 @@ async function openDrawer() {
       detail.value = data;
       form.name = data.name;
       form.typeId = data.type.id;
+      form.codeTypeId = data.codeType?.id ?? null;
       form.statusId = data.status.id;
       form.departmentId = data.department?.id ?? null;
       form.areaId = data.area?.id ?? null;
@@ -661,6 +690,7 @@ async function openDrawer() {
       form.prefixId = activePrefixes.value[0]?.id ?? null;
     } else {
       form.typeId = meta.activeAssetTypes[0]?.id ?? null;
+      form.codeTypeId = meta.activeCodeTypes[0]?.id ?? null;
       form.statusId = meta.activeStatuses[0]?.id ?? null;
       form.prefixId = activePrefixes.value[0]?.id ?? null;
       if (!activePrefixes.value.length) form.mode = 'manual';
@@ -684,6 +714,7 @@ function resetForm() {
   form.internalCodeSuffix = '';
   form.name = '';
   form.typeId = null;
+  form.codeTypeId = null;
   form.statusId = null;
   form.departmentId = null;
   form.areaId = null;
@@ -715,6 +746,7 @@ function formSnapshot() {
     internalCodeSuffix: form.internalCodeSuffix,
     name: form.name,
     typeId: form.typeId,
+    codeTypeId: form.codeTypeId,
     statusId: form.statusId,
     departmentId: form.departmentId,
     areaId: form.areaId,
@@ -824,6 +856,7 @@ function buildCreatePayload() {
     internalCodeSuffix: form.mode === 'suffix' ? form.internalCodeSuffix : undefined,
     name: form.name,
     typeId: form.typeId,
+    codeTypeId: form.codeTypeId,
     statusId: form.statusId,
     departmentId: form.departmentId ?? null,
     areaId: form.areaId ?? null,
@@ -847,6 +880,10 @@ async function validateBeforeSave() {
   }
   if (form.mode !== 'manual' && !isEdit.value && !activePrefixes.value.length) {
     ElMessage.warning('尚未配置可用的编号前缀，请先到基础配置新增');
+    return false;
+  }
+  if (!isEdit.value && !codeTypeOptions.value.length) {
+    ElMessage.warning('尚未配置可用的编号类型，请先到“基础配置 → 编号类型”新增');
     return false;
   }
   if (!validateCustomFields()) return false;

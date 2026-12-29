@@ -1,14 +1,15 @@
 import {
-  assetTypeSchema, assetTypeUpdateSchema, ok, fieldSchema, fieldUpdateSchema, idParams,
+  assetTypeSchema, assetTypeUpdateSchema, codeTypeSchema, codeTypeUpdateSchema, ok,
+  fieldSchema, fieldUpdateSchema, idParams,
   nodeSchema, nodeUpdateSchema, prefixSchema, prefixUpdateSchema, statusSchema,
   statusUpdateSchema, typeTemplateSchema,
 } from './schemas.js';
 import { parse, badRequest } from '../lib/utils.js';
 import {
-  createField, createNode, createPrefix, createStatus, createType, deleteField,
-  deleteNode, deletePrefix, deleteStatus, deleteType, getTypeTemplate, listFields,
-  listNodes, listPrefixes, listStatuses, listTypes, replaceTypeTemplate, updateField,
-  updateNode, updatePrefix, updateStatus, updateType,
+  createCodeType, createField, createNode, createPrefix, createStatus, createType, deleteCodeType,
+  deleteField, deleteNode, deletePrefix, deleteStatus, deleteType, getTypeTemplate, listCodeTypes,
+  listFields, listNodes, listPrefixes, listStatuses, listTypes, replaceTypeTemplate, updateCodeType,
+  updateField, updateNode, updatePrefix, updateStatus, updateType,
 } from '../services/dictionaryService.js';
 import {
   buildAreaLocationTemplate, exportAreaLocations, importAreaLocations,
@@ -26,6 +27,24 @@ export async function dictionaryRoutes(app) {
 
   app.get('/api/admin/statuses', routeOpts, async () => {
     return ok(await listStatuses(app.db, { withCounts: true }));
+  });
+
+  app.get('/api/admin/code-types', routeOpts, async () => {
+    return ok(await listCodeTypes(app.db, { withCounts: true }));
+  });
+  app.post('/api/admin/code-types', routeOpts, async (request, reply) => {
+    const data = parse(codeTypeSchema, request.body);
+    reply.code(201);
+    return ok(await createCodeType(app.db, data));
+  });
+  app.patch('/api/admin/code-types/:id', routeOpts, async (request) => {
+    const { id } = parse(idParams, request.params);
+    const data = parse(codeTypeUpdateSchema, request.body);
+    return ok(await updateCodeType(app.db, id, data));
+  });
+  app.delete('/api/admin/code-types/:id', routeOpts, async (request) => {
+    const { id } = parse(idParams, request.params);
+    return ok(await deleteCodeType(app.db, id));
   });
 
   app.get('/api/admin/asset-types', routeOpts, async () => {

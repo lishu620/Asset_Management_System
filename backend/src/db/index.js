@@ -289,6 +289,56 @@ const migrations = [
       }
     },
   },
+  {
+    name: '006_code_types',
+    async up(knex) {
+      // 编号类型（电脑编号 / 打印机编号 / 仪器编号 / 仪器主机编号…）：
+      // 资产必须归属一个编号类型，内部编号在类型内唯一；财务编号跨类型可重复。
+      await knex.schema.createTable('code_types', (t) => {
+        t.bigIncrements('id').primary();
+        t.string('name', 32).notNullable().unique();
+        t.string('code', 16).nullable();
+        t.boolean('is_active').notNullable().defaultTo(true);
+        t.integer('sort_order').notNullable().defaultTo(0);
+        t.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+        t.timestamp('updated_at').notNullable().defaultTo(knex.fn.now());
+      });
+      if (!(await knex.schema.hasColumn('assets', 'code_type_id'))) {
+        await knex.schema.alterTable('assets', (t) => {
+          t.bigInteger('code_type_id').unsigned().nullable().references('id').inTable('code_types').onDelete('RESTRICT');
+          t.index(['code_type_id'], 'idx_assets_code_type');
+        });
+      }
+      const existing = await knex('code_types').count({ c: '*' }).first();
+      if (Number(existing.c) === 0) {
+        await knex('code_types').insert([
+          { name: '电脑编号', code: 'PC', sort_order: 10 },
+          { name: '打印机编号', code: 'PRINTER', sort_order: 20 },
+          { name: '显示器编号', code: 'MONITOR', sort_order: 30 },
+          { name: '仪器编号', code: 'INSTRUMENT', sort_order: 40 },
+          { name: '仪器主机编号', code: 'INSTRUMENT_HOST', sort_order: 50 },
+        ]);
+      }
+      // 旧数据归入第一个编号类型，保证已有资产的编号行为不变。
+      const fallback = await knex('code_types').orderBy('id').first('id');
+      await knex('assets').whereNull('code_type_id').update({ code_type_id: fallback.id });
+
+      // 内部编号改为“编号类型内唯一”：001_init 在 SQLite 里建的是列级 UNIQUE(internal_code)，
+      // MySQL 里是约束名 assets_internal_code_unique 的列级 UNIQUE。两种都改成普通索引，
+      // 再用 (code_type_id, internal_code) 唯一索引约束“编号类型内唯一”。
+      await knex.schema.alterTable('assets', (t) => {
+        t.dropUnique(['internal_code']);
+      }).catch(() => {});
+      if (knex.client.config.client === 'better-sqlite3') {
+        await knex.raw('CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_code_type_internal_code ON assets (code_type_id, internal_code)');
+      } else {
+        const existingIndexes = await knex.raw("SHOW INDEX FROM assets WHERE Key_name = 'uq_assets_code_type_internal_code'");
+        if (!(existingIndexes?.[0] || []).length) {
+          await knex.raw('ALTER TABLE assets ADD UNIQUE INDEX uq_assets_code_type_internal_code (code_type_id, internal_code)');
+        }
+      }
+    },
+  },
 ];
 
 export const defaultStatuses = [

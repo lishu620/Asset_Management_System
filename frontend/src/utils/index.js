@@ -92,3 +92,11 @@ export const GROUP_OPERATION_LABELS = {
   SET_PRIMARY: '设为主设备',
   RELEASED_ON_DELETE: '资产删除时自动移出资产组',
 };
+
+
+// 表格列取值：业务字段取 row[col.key]，虚拟列（如编号类型）取 col.value(row)。
+export function columnCellValue(row, col) {
+  if (!row || !col) return '';
+  if (typeof col.value === 'function') return col.value(row);
+  return row[col.key];
+}

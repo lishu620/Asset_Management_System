@@ -1,12 +1,13 @@
 import ExcelJS from 'exceljs';
 import { badRequest, trimOrNull } from '../lib/utils.js';
+import { assertCodeType, listCodeTypes } from './dictionaryService.js';
 import { listAssetsForExport } from './assetService.js';
 import { createAsset } from './assetService.js';
 import { getTypeTemplate } from './dictionaryService.js';
 
-const BASE_HEADERS = ['内部编号', '资产名称', '资产类型', '资产状态', '部门', '区域', '位置', '型号', '财务编号', '备注'];
+const BASE_HEADERS = ['编号类型', '内部编号', '资产名称', '资产类型', '资产状态', '部门', '区域', '位置', '型号', '财务编号', '备注'];
 const IMPORT_BASE_HEADERS = [
-  '内部编号', '内部编号后缀', '资产名称', '资产类型', '资产状态',
+  '编号类型', '内部编号', '内部编号后缀', '资产名称', '资产类型', '资产状态',
   '部门', '区域', '位置', '型号', '财务编号', '备注',
 ];
 
@@ -26,6 +27,8 @@ const HEADER_ALIASES = {
   财务号: '财务编号',
   财务编码: '财务编号',
   编号后缀: '内部编号后缀',
+  编号类别: '编号类型',
+  编号种类: '编号类型',
   资产编号后缀: '内部编号后缀',
   编号后四位: '内部编号后缀',
   说明: '备注',
@@ -114,7 +117,8 @@ export async function buildImportTemplate(db) {
   help.columns = [{ width: 24 }, { width: 100 }];
   const lines = [
     ['字段', '说明'],
-    ['内部编号', '选填。留空时按所选前缀自动生成；填写完整编号时对在用资产唯一，删除后的编号可以重新使用。'],
+    ['编号类型', '选填。填写编号类型名称（如 电脑编号、打印机编号、仪器编号、仪器主机编号）；留空时使用导入页选择的默认编号类型。内部编号只在同一编号类型内唯一，财务编号可跨类型重复。'],
+    ['内部编号', '选填。留空时按所选前缀自动生成；填写完整编号时对同编号类型下的在用资产唯一，删除后的编号可以重新使用。允许字母、数字、下划线、中划线、点、斜杠、括号和中文。'],
     ['内部编号后缀', '选填。与“内部编号”二选一。只填数字时，系统拼接所选前缀并按补零位数生成，例如前缀 BG-DN- + 0044 = BG-DN-0044。'],
     ['资产名称', '必填。'],
     ['资产类型', '必填，填写系统中已启用的资产类型名称。'],
@@ -134,7 +138,7 @@ export async function buildImportTemplate(db) {
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
-export async function importAssets(db, actor, buffer, { prefixId }) {
+export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) {
   const workbook = new ExcelJS.Workbook();
   try {
     await workbook.xlsx.load(buffer);
@@ -173,13 +177,22 @@ export async function importAssets(db, actor, buffer, { prefixId }) {
     if (!headerMap.has(required)) throw badRequest(`缺少必填列：${required}`);
   }
 
-  const [types, statuses, departments, areas, locations] = await Promise.all([
+  const [types, statuses, departments, areas, locations, codeTypes] = await Promise.all([
     db('asset_types').select('id', 'name', 'is_active'),
     db('statuses').select('id', 'name', 'is_active'),
     db('departments').select('id', 'name'),
     db('areas').select('id', 'name'),
     db('locations').select('id', 'name', 'area_id'),
+    db('code_types').select('id', 'name', 'is_active'),
   ]);
+  // 未指定默认编号类型时，使用第一个启用的编号类型。
+  let defaultCodeType = codeTypeId ? await assertCodeType(db, Number(codeTypeId), { requireActive: true }) : null;
+  if (!defaultCodeType) {
+    const active = codeTypes
+      .filter((t) => t.is_active === true || t.is_active === 1)
+      .sort((a, b) => Number(a.id) - Number(b.id));
+    defaultCodeType = active[0] || (await listCodeTypes(db))[0];
+  }
   const buildNameMap = (rows) => {
     const map = new Map();
     const ambiguous = new Set();
@@ -190,6 +203,7 @@ export async function importAssets(db, actor, buffer, { prefixId }) {
     }
     return { map, ambiguous };
   };
+  const codeTypeMap = buildNameMap(codeTypes);
   const typeMap = buildNameMap(types);
   const statusMap = buildNameMap(statuses);
   const deptMap = buildNameMap(departments);
@@ -259,6 +273,14 @@ export async function importAssets(db, actor, buffer, { prefixId }) {
         location = locationByArea.get(key) || null;
         if (!location) throw badRequest(`第 ${rowNumber} 行：区域“${area.name}”下不存在位置“${locationName}”，请先在系统中维护`);
       }
+      const codeTypeName = headerMap.has('编号类型') ? trimOrNull(values.get(headerMap.get('编号类型'))) : null;
+      const codeType = codeTypeName
+        ? resolveName(codeTypeMap, codeTypeName, '编号类型', rowNumber)
+        : defaultCodeType;
+      if (!codeType) throw badRequest('没有可用的编号类型，请先在基础配置中维护');
+      if (!(codeType.is_active === true || codeType.is_active === 1)) {
+        throw badRequest(`编号类型“${codeType.name}”已停用`);
+      }
       const internalCode = trimOrNull(values.get(headerMap.get('内部编号')));
       const internalCodeSuffix = trimOrNull(values.get(headerMap.get('内部编号后缀')));
       if (internalCode && internalCodeSuffix) {
@@ -286,6 +308,7 @@ export async function importAssets(db, actor, buffer, { prefixId }) {
         internalCodeSuffix: internalCodeSuffix || undefined,
         name,
         typeId: type.id,
+        codeTypeId: codeType.id,
         statusId: status.id,
         departmentId: department?.id ?? null,
         areaId: area?.id ?? null,
@@ -295,7 +318,12 @@ export async function importAssets(db, actor, buffer, { prefixId }) {
         remark: trimOrNull(values.get(headerMap.get('备注'))),
         customFields,
       });
-      created.push({ row: rowNumber, internalCode: asset.internalCode, name: asset.name });
+      created.push({
+        row: rowNumber,
+        internalCode: asset.internalCode,
+        codeType: asset.codeType?.name || codeType.name,
+        name: asset.name,
+      });
     } catch (err) {
       errors.push({ row: rowNumber, message: err.message || '导入失败' });
     }

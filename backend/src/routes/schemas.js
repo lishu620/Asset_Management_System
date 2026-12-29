@@ -30,6 +30,7 @@ export const assetFilterQuery = z.object({
   keyword: z.string().trim().max(128).optional(),
   statusIds: queryIds,
   typeIds: queryIds,
+  codeTypeIds: queryIds,
   departmentId: optionalQueryId,
   areaId: optionalQueryId,
   locationId: optionalQueryId,
@@ -53,6 +54,7 @@ export const createAssetSchema = z.object({
   internalCodeSuffix: z.string().trim().regex(/^\d{1,10}$/, '编号后缀只能是数字').optional(),
   name: z.string().trim().min(1, '资产名称不能为空').max(128),
   typeId: z.coerce.number().int().positive(),
+  codeTypeId: z.coerce.number().int().positive(),
   statusId: z.coerce.number().int().positive(),
   departmentId: nullableBodyId,
   areaId: nullableBodyId,
@@ -141,9 +143,22 @@ export const assetTypeUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 }).refine((v) => Object.keys(v).length > 0, '没有需要修改的内容');
 
+export const codeTypeSchema = z.object({
+  name: z.string().trim().min(1).max(32),
+  code: z.string().trim().max(16).optional(),
+  sortOrder: z.coerce.number().int().min(0).max(99999).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const codeTypeUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(32).optional(),
+  code: z.string().trim().max(16).optional(),
+  sortOrder: z.coerce.number().int().min(0).max(99999).optional(),
+  isActive: z.boolean().optional(),
+}).refine((v) => Object.keys(v).length > 0, '没有需要修改的内容');
+
 export const prefixSchema = z.object({
   prefix: z.string().trim().min(1).max(16),
-  name: z.string().trim().max(64).optional(),
   nextSeq: z.coerce.number().int().min(1).optional(),
   padWidth: z.coerce.number().int().min(1).max(10).optional(),
   isActive: z.boolean().optional(),

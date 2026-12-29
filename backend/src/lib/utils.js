@@ -72,6 +72,16 @@ export function normalizeInternalCode(value) {
   return String(value || '').trim().toUpperCase();
 }
 
+// 放宽后的内部编号规则：字母开头，允许字母、数字、下划线、中划线、点、斜杠、括号、中文，
+// 1-64 个字符，不能有空格或控制字符。沿用旧规则的上限（64）与列宽约束。
+const INTERNAL_CODE_CHARS = /^[A-Z0-9_\-.\/()（）\u4e00-\u9fa5]+$/;
+export const INTERNAL_CODE_RULE_MESSAGE = '内部编号需 1-64 位，由字母、数字、下划线、中划线、点、斜杠、括号或中文组成，不能包含空格';
+
+export function isValidInternalCode(code) {
+  const value = String(code || '');
+  return value.length >= 1 && value.length <= 64 && INTERNAL_CODE_CHARS.test(value);
+}
+
 export function normalizeFinanceCode(value) {
   return trimOrNull(value);
 }

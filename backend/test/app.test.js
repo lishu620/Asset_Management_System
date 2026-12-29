@@ -79,6 +79,7 @@ async function createAsset(token, payload = {}) {
       prefixId: await prefixId(),
       name: `测试资产-${Math.random().toString(36).slice(2, 8)}`,
       typeId: 1,
+      codeTypeId: 1,
       statusId: 1,
       ...payload,
     },
@@ -120,7 +121,7 @@ describe('权限与匿名访问', () => {
       token: admin.token, payload: { name: '管理员改名' },
     })).status).toBe(403);
     expect((await call('POST', '/api/admin/assets', {
-      token: admin.token, payload: { name: 'x', typeId: 1, statusId: 1 },
+      token: admin.token, payload: { name: 'x', typeId: 1, codeTypeId: 1, statusId: 1 },
     })).status).toBe(403);
 
     const badLogin = await call('POST', '/api/auth/login', { payload: { username: 'operator', password: 'wrong-password' } });
@@ -139,18 +140,77 @@ describe('编号规则', () => {
 
     expect((await call('POST', '/api/admin/assets', {
       token,
-      payload: { mode: 'manual', internalCode: 'LEGACY001', name: '重复编号', typeId: 1, statusId: 1 },
+      payload: { mode: 'manual', internalCode: 'LEGACY001', name: '重复编号', typeId: 1, codeTypeId: 1, statusId: 1 },
     })).status).toBe(409);
 
     expect((await call('DELETE', `/api/admin/assets/${manual.id}`, { token })).status).toBe(200);
     const reused = await call('POST', '/api/admin/assets', {
       token,
-      payload: { mode: 'manual', internalCode: 'LEGACY001', name: '删除后复用', typeId: 1, statusId: 1 },
+      payload: { mode: 'manual', internalCode: 'LEGACY001', name: '删除后复用', typeId: 1, codeTypeId: 1, statusId: 1 },
     });
     expect(reused.status).toBe(201);
     expect(reused.body.data.internalCode).toBe('LEGACY001');
 
     expect((await call('GET', `/api/public/assets/${manual.id}`)).status).toBe(404);
+  });
+});
+
+describe('编号类型', () => {
+  it('同一字符串编号可在不同编号类型下复用，同类型内仍唯一', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const created = await call('POST', '/api/admin/code-types', {
+      token, payload: { name: '仪器编号-EQ', isActive: false },
+    });
+    expect(created.status).toBe(201);
+    const instrumentType = created.body.data.id;
+    expect((await call('PATCH', `/api/admin/code-types/${instrumentType}`, { token, payload: { isActive: true } })).status).toBe(200);
+
+    const computerCode = await createAsset(token, {
+      mode: 'manual', internalCode: 'SHARED-001', codeTypeId: 1,
+    });
+    expect(computerCode.internalCode).toBe('SHARED-001');
+    expect(computerCode.codeType.name).toBe('电脑编号');
+
+    const instrumentCode = await createAsset(token, {
+      mode: 'manual', internalCode: 'SHARED-001', codeTypeId: instrumentType,
+    });
+    expect(instrumentCode.internalCode).toBe('SHARED-001');
+    expect(instrumentCode.codeType.id).toBe(instrumentType);
+
+    const duplicate = await call('POST', '/api/admin/assets', {
+      token,
+      payload: { mode: 'manual', internalCode: 'SHARED-001', codeTypeId: instrumentType, name: '重复', typeId: 1, statusId: 1 },
+    });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error.message).toContain('仪器编号');
+
+    const filtered = await call('GET', `/api/public/assets?codeTypeIds=${instrumentType}`, {});
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.data.items.every((a) => a.codeType.id === instrumentType)).toBe(true);
+    expect(filtered.body.data.total).toBe(1);
+
+    const used = await call('DELETE', `/api/admin/code-types/${instrumentType}`, { token });
+    expect(used.status).toBe(409);
+    const stopped = await call('PATCH', `/api/admin/code-types/${instrumentType}`, { token, payload: { isActive: false } });
+    expect(stopped.status).toBe(200);
+    const blocked = await call('POST', '/api/admin/assets', {
+      token,
+      payload: { mode: 'auto', prefixId: await prefixId(), codeTypeId: instrumentType, name: '停用类型', typeId: 1, statusId: 1 },
+    });
+    expect(blocked.status).toBe(400);
+  });
+
+  it('放宽后的编号规则：允许括号、点、斜杠和中文，拒绝空格', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    for (const code of ['IN-20-06-069(计算)', 'BG-DN-0015（11）', 'A/B.01', '仪器主机IN-16-10-008']) {
+      const asset = await createAsset(token, { mode: 'manual', internalCode: code });
+      expect(asset.internalCode).toBe(code);
+    }
+    const spaced = await call('POST', '/api/admin/assets', {
+      token,
+      payload: { mode: 'manual', internalCode: 'BAD CODE', codeTypeId: 1, name: '空格', typeId: 1, statusId: 1 },
+    });
+    expect(spaced.status).toBe(400);
   });
 });
 
@@ -281,7 +341,7 @@ describe('附件', () => {
       token,
       payload: {
         mode: 'auto', prefixId: await prefixId(), name: '带照片资产',
-        typeId: 1, statusId: 1, photoAttachmentIds: [pending.id],
+        typeId: 1, codeTypeId: 1, statusId: 1, photoAttachmentIds: [pending.id],
       },
     });
     expect(res.status).toBe(201);
@@ -304,7 +364,7 @@ describe('离线同步幂等', () => {
     const clientRequestId = crypto.randomUUID();
     const payload = {
       mode: 'auto', prefixId: await prefixId(), name: '离线幂等测试资产',
-      typeId: 1, statusId: 1, clientRequestId,
+      typeId: 1, codeTypeId: 1, statusId: 1, clientRequestId,
     };
     const first = await call('POST', '/api/admin/assets', { token, payload });
     const second = await call('POST', '/api/admin/assets', { token, payload });
@@ -410,5 +470,57 @@ describe('导入导出', () => {
 
     const adminExport = await call('GET', '/api/admin/assets/export', { token: admin.token });
     expect(adminExport.status).toBe(403);
+  });
+
+  it('机构台账格式导出：按资产类型分表，位置重名时加区域前缀', async () => {
+    const { token } = await login('operator', 'Operator@123456');
+    const typeRes = await call('GET', '/api/admin/asset-types', { token });
+    const types = new Map(typeRes.body.data.map((t) => [t.name, t.id]));
+    const statusRes = await call('GET', '/api/admin/statuses', { token });
+    const statusId = statusRes.body.data[0].id;
+    const areas = [];
+    for (const name of ['甲区', '乙区']) {
+      const r = await call('POST', '/api/admin/areas', { token, payload: { name } });
+      areas.push(r.body.data.id);
+    }
+    const locationIds = {};
+    for (const [areaId, name] of [[areas[0], '库房'], [areas[1], '库房'], [areas[1], '独有房间']]) {
+      const r = await call('POST', '/api/admin/locations', { token, payload: { name, areaId } });
+      expect(r.status).toBe(201);
+      locationIds[`${areaId}:${name}`] = r.body.data.id;
+    }
+    const create = async (payload) => {
+      const codeTypeId = (await call('GET', '/api/admin/code-types', { token })).body.data[0].id;
+      const r = await call('POST', '/api/admin/assets', { token, payload: { statusId, codeTypeId, ...payload } });
+      return r;
+    };
+    expect((await create({ name: '电脑甲', typeId: types.get('主机'), mode: 'manual', internalCode: 'IT-PC-001', areaId: areas[0], locationId: locationIds[`${areas[0]}:库房`] })).status).toBe(201);
+    expect((await create({ name: '电脑乙', typeId: types.get('主机'), mode: 'manual', internalCode: 'IT-PC-002', areaId: areas[1], locationId: locationIds[`${areas[1]}:库房`] })).status).toBe(201);
+    expect((await create({ name: '打印机丙', typeId: types.get('打印机'), mode: 'manual', internalCode: 'IT-PR-001', areaId: areas[1], locationId: locationIds[`${areas[1]}:独有房间`] })).status).toBe(201);
+    expect((await create({ name: '仪器丁', typeId: types.get('仪器'), mode: 'manual', internalCode: 'IT-IN-001' })).status).toBe(201);
+
+    const res = await call('GET', '/api/admin/assets/export?format=institution-2026', { token });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toContain(encodeURIComponent('机构台账'));
+
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(res.raw);
+    expect(workbook.worksheets.map((s) => s.name)).toEqual(['电脑类', '打印机', '显示器', '其他资产']);
+    const headers = workbook.getWorksheet('电脑类').getRow(1).values.slice(1);
+    expect(headers).toEqual(['编号', '资产名称', '资产类型', '资产状态', '部门', '区域', '位置', '门牌号', '型号', '财务编号', '备注']);
+
+    const computerRows = [];
+    workbook.getWorksheet('电脑类').eachRow((row, i) => { if (i > 1) computerRows.push(row.values.slice(1)); });
+    const locationByCode = new Map(computerRows.map((r) => [r[0], r[6]]));
+    expect(locationByCode.get('IT-PC-001')).toBe('甲区-库房');
+    expect(locationByCode.get('IT-PC-002')).toBe('乙区-库房');
+    const printerRows = [];
+    workbook.getWorksheet('打印机').eachRow((row, i) => { if (i > 1) printerRows.push(row.values.slice(1)); });
+    expect(printerRows.map((r) => r[6])).toEqual(['独有房间']);
+    expect(workbook.getWorksheet('其他资产').rowCount).toBe(2);
+    expect(workbook.getWorksheet('显示器').rowCount).toBe(1);
+
+    const bad = await call('GET', '/api/admin/assets/export?format=nope', { token });
+    expect(bad.status).toBe(400);
   });
 });

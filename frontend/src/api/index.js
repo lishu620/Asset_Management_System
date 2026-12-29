@@ -20,8 +20,9 @@ export const assetApi = {
   remove: (id) => api.delete(`/admin/assets/${id}`),
   bulkUpdate: (payload) => api.post('/admin/assets/bulk-update', payload),
   exportFile: (params) => downloadFile('/admin/assets/export', params, '资产台账.xlsx'),
+  exportInstitution: (params = {}) => downloadFile('/admin/assets/export', { ...params, format: 'institution-2026' }, '机构台账.xlsx'),
   importTemplate: () => downloadFile('/admin/assets/import-template', {}, '资产导入模板.xlsx'),
-  importFile: async (file, prefixId) => {
+  importFile: async (file, { prefixId, codeTypeId } = {}) => {
     const form = new FormData();
     form.append('file', file);
     return api.post('/admin/assets/import', form, {
@@ -43,6 +44,10 @@ export const groupApi = {
 };
 
 export const dictApi = {
+  codeTypes: () => api.get('/admin/code-types'),
+  createCodeType: (payload) => api.post('/admin/code-types', payload),
+  updateCodeType: (id, payload) => api.patch(`/admin/code-types/${id}`, payload),
+  deleteCodeType: (id) => api.delete(`/admin/code-types/${id}`),
   assetTypes: () => api.get('/admin/asset-types'),
   createAssetType: (payload) => api.post('/admin/asset-types', payload),
   updateAssetType: (id, payload) => api.patch(`/admin/asset-types/${id}`, payload),

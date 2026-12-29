@@ -71,6 +71,7 @@ async function createAsset(token, payload = {}) {
       prefixId: await firstPrefixId(),
       name: `测试资产-${Math.random().toString(36).slice(2, 8)}`,
       typeId: 1,
+      codeTypeId: 1,
       statusId: 1,
       ...payload,
     },
@@ -104,7 +105,7 @@ describe('可扩展编号前缀', () => {
       token,
       payload: {
         mode: 'suffix', prefixId, internalCodeSuffix: '44',
-        name: '后缀编号资产', typeId: 1, statusId: 1,
+        name: '后缀编号资产', typeId: 1, codeTypeId: 1, statusId: 1,
       },
     });
     expect(bySuffix.status).toBe(201);
@@ -117,7 +118,7 @@ describe('可扩展编号前缀', () => {
       token,
       payload: {
         mode: 'manual', internalCode: 'bg-dn-0044',
-        name: '重复编号', typeId: 1, statusId: 1,
+        name: '重复编号', typeId: 1, codeTypeId: 1, statusId: 1,
       },
     });
     expect(duplicate.status).toBe(409);

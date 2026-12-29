@@ -4,7 +4,7 @@
       <div>
         <span class="eyebrow">CONFIGURATION</span>
         <h1>基础配置</h1>
-        <p>维护状态、组织与位置、编号前缀、扩展字段和类型模板。所有配置变更即时生效并同步到前台台账。</p>
+        <p>维护状态、资产类型、编号类型、组织与位置、编号前缀、扩展字段和类型模板。所有配置变更即时生效并同步到前台台账。</p>
       </div>
     </div>
 
@@ -16,6 +16,9 @@
       </el-tab-pane>
       <el-tab-pane label="资产类型" name="asset-types" lazy>
         <AssetTypeManager />
+      </el-tab-pane>
+      <el-tab-pane label="编号类型" name="code-types" lazy>
+        <CodeTypeManager />
       </el-tab-pane>
       <el-tab-pane label="部门" name="departments" lazy>
         <TreeDictManager
@@ -52,6 +55,7 @@ import { ref } from 'vue';
 import AreaLocationExcelTools from '@/components/config/AreaLocationExcelTools.vue';
 import StatusManager from '@/components/config/StatusManager.vue';
 import AssetTypeManager from '@/components/config/AssetTypeManager.vue';
+import CodeTypeManager from '@/components/config/CodeTypeManager.vue';
 import LocationManager from '@/components/config/LocationManager.vue';
 import TreeDictManager from '@/components/config/TreeDictManager.vue';
 import PrefixManager from '@/components/config/PrefixManager.vue';

@@ -289,6 +289,7 @@ const filters = ref({
   keyword: '',
   statusIds: [],
   typeIds: [],
+  codeTypeIds: [],
   departmentId: null,
   areaId: null,
   locationId: null,
@@ -352,6 +353,7 @@ watch(
 
 const baseColumns = [
   { key: 'photo', label: '照片', width: 64, locked: true },
+  { key: 'codeType', label: '编号类型', width: 108, value: (row) => row.codeType?.name || '' },
   { key: 'internalCode', label: '内部编号', width: 146, sortable: true },
   { key: 'name', label: '资产名称', width: 200, minWidth: 170, sortable: true },
   { key: 'type', label: '类型', width: 88 },
@@ -606,6 +608,7 @@ function exportParams() {
     keyword: filters.value.keyword || undefined,
     statusIds: filters.value.statusIds,
     typeIds: filters.value.typeIds,
+    codeTypeIds: filters.value.codeTypeIds,
     departmentId: filters.value.departmentId || undefined,
     areaId: filters.value.areaId || undefined,
     locationId: filters.value.locationId || undefined,
@@ -691,6 +694,7 @@ onMounted(async () => {
   window.addEventListener('offline-sync:completed', handleOfflineSyncCompleted);
   try {
     await meta.fetch();
+    await meta.fetchCodeTypes().catch(() => {});
   } catch {
     // 离线且没有基础数据缓存时，列表仍尝试使用上次缓存
   }
