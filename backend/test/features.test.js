@@ -541,6 +541,68 @@ describe('平面图与位置标注', () => {
     expect(Number((await ctx.db('floor_plan_markers').count({ c: '*' }).first()).c)).toBe(0);
     expect(Number((await ctx.db('attachments').where({ kind: 'floorplan' }).count({ c: '*' }).first()).c)).toBe(0);
   });
+
+  it('标注可直接关联到具体资产（一台资产一个点）', async () => {
+    const op = await login('operator', 'Operator@123456');
+    const area = await call('POST', '/api/admin/areas', { token: op.token, payload: { name: '资产标注区' } });
+    const areaId = area.body.data.id;
+    const room = await call('POST', '/api/admin/locations', { token: op.token, payload: { name: '资产标注室', areaId } });
+    const plan = await uploadPlan(op.token, { areaId, title: '资产标注图', file: TINY_PNG });
+    const planId = plan.body.data.id;
+    const asset = await createAsset(op.token, { name: '被标注的资产', areaId, locationId: room.body.data.id });
+
+    // 可标注资产列表：该区域在用资产、排除已标注的
+    const placeable = await call('GET', `/api/admin/floorplans/${planId}/assets`, { token: op.token });
+    expect(placeable.status).toBe(200);
+    expect(placeable.body.data.map((a) => a.id)).toContain(asset.id);
+
+    // 直接标注资产
+    const marker = await call('POST', `/api/admin/floorplans/${planId}/markers`, {
+      token: op.token, payload: { assetId: asset.id, x: 0.25, y: 0.35 },
+    });
+    expect(marker.status).toBe(201);
+    expect(marker.body.data).toMatchObject({
+      kind: 'asset',
+      assetId: asset.id,
+      label: '被标注的资产',
+    });
+    expect(marker.body.data.asset).toMatchObject({ internalCode: asset.internalCode, name: '被标注的资产' });
+
+    // 已标注的资产不再出现在可选列表
+    const afterPlace = await call('GET', `/api/admin/floorplans/${planId}/assets`, { token: op.token });
+    expect(afterPlace.body.data.map((a) => a.id)).not.toContain(asset.id);
+
+    // 同一资产重复标注：更新原坐标而不是新增第二个点
+    const again = await call('POST', `/api/admin/floorplans/${planId}/markers`, {
+      token: op.token, payload: { assetId: asset.id, x: 0.6, y: 0.7 },
+    });
+    expect(again.status).toBe(201);
+    expect(again.body.data.id).toBe(marker.body.data.id);
+    expect(again.body.data.x).toBe(0.6);
+    expect(Number((await ctx.db('floor_plan_markers').where({ floor_plan_id: planId }).count({ c: '*' }).first()).c)).toBe(1);
+
+    // 资产详情里带上“这台资产在平面图上的点”
+    const detail = await call('GET', `/api/public/assets/${asset.id}`, {});
+    const own = detail.body.data.floorPlanMarkers.filter((m) => m.kind === 'asset');
+    expect(own).toHaveLength(1);
+    expect(own[0]).toMatchObject({ floorPlanId: planId, markerId: marker.body.data.id });
+
+    // 其他区域的资产不能标到这张图上
+    const otherArea = await call('POST', '/api/admin/areas', { token: op.token, payload: { name: '别的区域' } });
+    const otherAsset = await createAsset(op.token, { name: '别的区域的资产', areaId: otherArea.body.data.id });
+    const wrong = await call('POST', `/api/admin/floorplans/${planId}/markers`, {
+      token: op.token, payload: { assetId: otherAsset.id, x: 0.1, y: 0.1 },
+    });
+    expect(wrong.status).toBe(400);
+
+    // 发布后匿名端也能看到资产标注
+    await call('PATCH', `/api/admin/floorplans/${planId}`, { token: op.token, payload: { isPublished: true } });
+    const pub = await call('GET', `/api/public/floorplans/${planId}`, {});
+    const pubAsset = pub.body.data.markers.find((m) => m.kind === 'asset');
+    expect(pubAsset).toMatchObject({ assetId: asset.id, label: '被标注的资产' });
+    expect(pubAsset.asset.internalCode).toBe(asset.internalCode);
+    expect(pubAsset.asset).not.toHaveProperty('deletedAt');
+  });
 });
 
 describe('编号前缀纠正（把电脑编号字母前缀改为 BG）', () => {

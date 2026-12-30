@@ -6,7 +6,7 @@
           <span class="eyebrow">FLOOR PLAN</span>
           <h1>{{ plan ? plan.title : '平面图' }}</h1>
           <p v-if="plan">
-            {{ plan.areaName || '' }} · 点击图上的房间查看该位置资产
+            {{ plan.areaName || '' }} · 点击图上的资产直接查看设备，点击房间查看该位置的全部资产
           </p>
         </div>
         <el-select v-if="plans.length > 1" v-model="planId" class="plan-select" @change="loadPlan">
@@ -35,7 +35,23 @@
         </div>
       </div>
 
-      <section v-if="selected" class="room-card">
+      <section v-if="selected?.kind === 'asset'" class="room-card">
+        <div class="room-head">
+          <div>
+            <el-tag size="small" type="primary" effect="plain">资产标注</el-tag>
+            <h2>{{ selected.asset?.internalCode }} · {{ selected.asset?.name || selected.label }}</h2>
+            <small>
+              {{ selected.asset?.typeName || '—' }}
+              <template v-if="selected.asset?.statusName"> · {{ selected.asset.statusName }}</template>
+              <template v-if="selected.asset?.model"> · {{ selected.asset.model }}</template>
+              <template v-if="selected.locationName"> · {{ selected.locationName }}</template>
+            </small>
+          </div>
+          <el-button v-if="selected.assetId" size="small" @click="openAssetById(selected.assetId)">查看资产详情</el-button>
+        </div>
+      </section>
+
+      <section v-else-if="selected" class="room-card">
         <div class="room-head">
           <div>
             <h2>{{ selected.label }}</h2>
@@ -49,7 +65,7 @@
             <el-button size="small">在资产台账中查看</el-button>
           </router-link>
         </div>
-        <el-table v-if="assets.length" :data="assets" size="small" @row-click="openAsset">
+        <el-table v-if="assets.length" :data="assets" size="small" :class="{ 'single-asset': selected?.kind === 'asset' }" @row-click="openAsset">
           <el-table-column prop="internalCode" label="编号" width="150">
             <template #default="{ row }"><span class="mono">{{ row.internalCode }}</span></template>
           </el-table-column>
@@ -62,6 +78,7 @@
           </el-table-column>
           <el-table-column prop="model" label="型号" min-width="140" />
         </el-table>
+        <p v-else-if="selected?.kind === 'asset'" class="room-empty">该资产已删除或不可见。</p>
         <p v-else class="room-empty">该位置暂无在册资产。</p>
       </section>
 
@@ -112,6 +129,18 @@ async function onSelect(marker) {
   if (!marker) { selected.value = null; assets.value = []; return; }
   selected.value = marker;
   assets.value = [];
+  // 资产标注：直接把点选中的那台资产放进房间卡列表
+  if (marker.kind === 'asset') {
+    if (marker.assetId) {
+      try {
+        const detail = await assetApi.detail(marker.assetId);
+        assets.value = [detail];
+      } catch {
+        assets.value = [];
+      }
+    }
+    return;
+  }
   if (marker.locationId) {
     try {
       const res = await assetApi.list({ locationId: marker.locationId, pageSize: 50 });
@@ -124,6 +153,11 @@ async function onSelect(marker) {
 
 function openAsset(row) {
   detailAssetId.value = row.id;
+  detailVisible.value = true;
+}
+
+function openAssetById(id) {
+  detailAssetId.value = id;
   detailVisible.value = true;
 }
 
@@ -159,6 +193,8 @@ watch(() => route.params.id, async (id) => {
 .room-head h2 { margin: 0 0 4px; font-size: 16px; color: var(--ink); }
 .room-head small { font-size: 11.5px; color: var(--muted); }
 .room-empty { margin: 8px 0; font-size: 12px; color: var(--muted-light); }
+/* 资产标注点进来的只有一台设备，表格不显示可点击的整行高亮 */
+.single-asset :deep(.el-table__row) { cursor: pointer; }
 @media (max-width: 720px) {
   .pub-head { flex-direction: column; align-items: stretch; }
   .plan-select { width: 100%; }

@@ -368,6 +368,40 @@ const migrations = [
       });
     },
   },
+  {
+    name: '008_floor_plan_asset_markers',
+    async up(knex) {
+      // 标注点直接挂到具体资产：一台资产对应图上一个点。
+      // 资产被删除时标注保留但变为“未关联资产”，避免图上散架。
+      if (!(await knex.schema.hasColumn('floor_plan_markers', 'asset_id'))) {
+        await knex.schema.alterTable('floor_plan_markers', (t) => {
+          t.bigInteger('asset_id').unsigned().nullable().references('id').inTable('assets').onDelete('SET NULL');
+        });
+        await knex.schema.alterTable('floor_plan_markers', (t) => {
+          t.index(['asset_id'], 'idx_floor_plan_markers_asset');
+        });
+      }
+      if (!(await knex.schema.hasColumn('floor_plan_markers', 'kind'))) {
+        // 'room' = 房间/位置标注，'asset' = 单台资产标注；历史数据都是房间标注。
+        await knex.schema.alterTable('floor_plan_markers', (t) => {
+          t.string('kind', 16).notNullable().defaultTo('room');
+        });
+      }
+      // 同一张图上同一个资产只允许一个标注点。
+      const isSqlite = knex.client.config.client === 'better-sqlite3';
+      if (isSqlite) {
+        await knex.raw('CREATE UNIQUE INDEX IF NOT EXISTS uq_floor_plan_markers_asset ON floor_plan_markers (floor_plan_id, asset_id) WHERE asset_id IS NOT NULL');
+      } else {
+        const rows = await knex.raw(
+          "SELECT index_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'floor_plan_markers' AND index_name = 'uq_floor_plan_markers_asset'",
+        );
+        const exists = Array.isArray(rows) && rows[0] && rows[0].length > 0;
+        if (!exists) {
+          await knex.raw('ALTER TABLE floor_plan_markers ADD UNIQUE INDEX uq_floor_plan_markers_asset (floor_plan_id, asset_id)');
+        }
+      }
+    },
+  },
 ];
 
 export const defaultStatuses = [

@@ -18,10 +18,23 @@ function mapMarker(row) {
   return {
     id: Number(row.id),
     floorPlanId: Number(row.floor_plan_id),
+    kind: row.kind || (row.asset_id ? 'asset' : 'room'),
     label: row.label,
     locationId: row.location_id == null ? null : Number(row.location_id),
     locationName: row.location_name || null,
     doorNo: row.door_no || null,
+    // 标注直接关联的资产（一台资产一个点）；房间标注为 null。
+    assetId: row.asset_id == null ? null : Number(row.asset_id),
+    asset: row.asset_id == null ? null : {
+      id: Number(row.asset_id),
+      internalCode: row.asset_internal_code || null,
+      name: row.asset_name || null,
+      model: row.asset_model || null,
+      statusName: row.asset_status_name || null,
+      statusColor: row.asset_status_color || null,
+      typeName: row.asset_type_name || null,
+      deleted: row.asset_deleted_at != null,
+    },
     x: Number(row.x),
     y: Number(row.y),
     sortOrder: Number(row.sort_order),
@@ -60,16 +73,30 @@ async function loadMarkers(db, planId) {
   const markers = await db('floor_plan_markers as m')
     .leftJoin('locations as l', 'm.location_id', 'l.id')
     .leftJoin('assets as a', (join) => {
-      join.on('a.location_id', 'm.location_id').onNull('a.deleted_at');
+      join.on('a.id', 'm.asset_id');
+    })
+    .leftJoin('statuses as st', 'a.status_id', 'st.id')
+    .leftJoin('asset_types as at', 'a.asset_type_id', 'at.id')
+    .leftJoin('assets as room_asset', (join) => {
+      join.on('room_asset.location_id', 'm.location_id').onNull('room_asset.deleted_at');
     })
     .where('m.floor_plan_id', planId)
     // MySQL 打开 ONLY_FULL_GROUP_BY 时，SELECT 的每一列都必须在 GROUP BY 里出现，
     // 因此这里不能写 m.*（会带上 created_at/created_by），必须显式列出。
-    .groupBy('m.id', 'm.floor_plan_id', 'm.label', 'm.location_id', 'm.x', 'm.y', 'm.sort_order', 'l.name', 'l.door_no')
+    .groupBy(
+      'm.id', 'm.floor_plan_id', 'm.kind', 'm.label', 'm.location_id', 'm.asset_id',
+      'm.x', 'm.y', 'm.sort_order', 'l.name', 'l.door_no',
+      'a.internal_code', 'a.name', 'a.model', 'a.deleted_at',
+      'st.name', 'st.color', 'at.name',
+    )
     .select(
-      'm.id', 'm.floor_plan_id', 'm.label', 'm.location_id', 'm.x', 'm.y', 'm.sort_order',
+      'm.id', 'm.floor_plan_id', 'm.kind', 'm.label', 'm.location_id', 'm.asset_id',
+      'm.x', 'm.y', 'm.sort_order',
       'l.name as location_name', 'l.door_no',
-      db.raw('COUNT(DISTINCT a.id) as asset_count'),
+      'a.internal_code as asset_internal_code', 'a.name as asset_name', 'a.model as asset_model',
+      'a.deleted_at as asset_deleted_at',
+      'st.name as asset_status_name', 'st.color as asset_status_color', 'at.name as asset_type_name',
+      db.raw('COUNT(DISTINCT room_asset.id) as asset_count'),
     )
     .orderBy([{ column: 'm.sort_order' }, { column: 'm.id' }]);
   return markers.map(mapMarker);
@@ -101,19 +128,97 @@ export async function getFloorPlansForLocations(db, locationIds) {
   return result;
 }
 
-// 资产详情/列表用：把资产位置对应的平面图标注附在资产上，前端可直接跳转到平面图并高亮。
+// 资产详情/列表用：把这台资产在平面图上的标注点、以及它所在位置的标注点附在资产上，
+// 前端据此直接跳转到平面图并高亮。
 export async function attachPlanMarkers(db, assets) {
+  if (!assets.length) return;
+  const assetIds = assets.map((asset) => Number(asset.id)).filter((id) => Number.isInteger(id) && id > 0);
   const locationIds = assets
     .map((asset) => Number(asset.location?.id))
     .filter((id) => Number.isInteger(id) && id > 0);
-  if (!locationIds.length) return;
-  const map = await getFloorPlansForLocations(db, locationIds);
+
+  // 1) 直接标在这台资产上的点（kind='asset'）
+  const byAsset = new Map(assets.map((asset) => [Number(asset.id), []]));
+  if (assetIds.length) {
+    const rows = await db('floor_plan_markers as m')
+      .join('floor_plans as p', 'm.floor_plan_id', 'p.id')
+      .whereIn('m.asset_id', assetIds)
+      .select('m.id', 'm.asset_id', 'm.floor_plan_id', 'm.label', 'm.location_id', 'm.x', 'm.y', 'p.title')
+      .orderBy('m.id');
+    for (const row of rows) {
+      const list = byAsset.get(Number(row.asset_id));
+      if (!list) continue;
+      list.push({
+        markerId: Number(row.id),
+        floorPlanId: Number(row.floor_plan_id),
+        title: row.title,
+        label: row.label,
+        kind: 'asset',
+        x: Number(row.x),
+        y: Number(row.y),
+        href: `/floorplans/${Number(row.floor_plan_id)}?marker=${Number(row.id)}`,
+      });
+    }
+  }
+
+  // 2) 资产所在房间（位置）的标注点，作为“所在房间”的入口
+  const byLocation = locationIds.length ? await getFloorPlansForLocations(db, locationIds) : new Map();
   for (const asset of assets) {
-    asset.floorPlanMarkers = map.get(Number(asset.location?.id)) || [];
+    const own = byAsset.get(Number(asset.id)) || [];
+    const room = (byLocation.get(Number(asset.location?.id)) || []).map((m) => ({ ...m, kind: 'room' }));
+    // 资产自身的点排在前面
+    asset.floorPlanMarkers = [...own, ...room];
   }
 }
 
 // ---- 操作员端 ----
+// 图上“选资产”：只返回该平面图所在区域、且尚未在这张图上标注过的在用资产。
+export async function listPlaceableAssets(db, planId, query = {}) {
+  const plan = await loadPlan(db, planId);
+  const keyword = String(query.keyword || '').trim();
+  const limit = Math.min(Math.max(Number(query.limit) || 30, 1), 100);
+
+  const placed = db('floor_plan_markers')
+    .where({ floor_plan_id: plan.id })
+    .whereNotNull('asset_id')
+    .select('asset_id');
+
+  const q = db('assets as a')
+    .leftJoin('statuses as s', 'a.status_id', 's.id')
+    .leftJoin('asset_types as t', 'a.asset_type_id', 't.id')
+    .leftJoin('locations as l', 'a.location_id', 'l.id')
+    .whereNull('a.deleted_at')
+    .where('a.area_id', plan.area_id)
+    .whereNotIn('a.id', placed)
+    .select(
+      'a.id', 'a.internal_code', 'a.name', 'a.model', 'a.location_id',
+      's.name as status_name', 's.color as status_color',
+      't.name as type_name', 'l.name as location_name',
+    )
+    .orderBy('a.internal_code');
+  if (keyword) {
+    const like = `%${keyword}%`;
+    q.where((b) => {
+      b.where('a.internal_code', 'like', like)
+        .orWhere('a.name', 'like', like)
+        .orWhere('a.model', 'like', like)
+        .orWhere('a.finance_code', 'like', like);
+    });
+  }
+  const rows = await q.limit(limit);
+  return rows.map((row) => ({
+    id: Number(row.id),
+    internalCode: row.internal_code,
+    name: row.name,
+    model: row.model,
+    typeName: row.type_name,
+    statusName: row.status_name,
+    statusColor: row.status_color,
+    locationId: row.location_id == null ? null : Number(row.location_id),
+    locationName: row.location_name || null,
+  }));
+}
+
 export async function listFloorPlans(db) {
   const rows = await db('floor_plans as p')
     .join('areas as ar', 'p.area_id', 'ar.id')
@@ -270,8 +375,33 @@ async function markerTargetPlan(db, planId, nextPlanId) {
 export async function addMarker(db, actor, planId, input) {
   const plan = await loadPlan(db, planId);
   let location = null;
+  let asset = null;
   let label = String(input.label || '').trim();
-  if (input.locationId != null && input.locationId !== '') {
+
+  // 直接标注一台资产：一个资产在图上只占一个点，重复标同一资产时更新原坐标。
+  if (input.assetId != null && input.assetId !== '') {
+    asset = await db('assets')
+      .where({ id: Number(input.assetId) })
+      .whereNull('deleted_at')
+      .first();
+    if (!asset) throw badRequest('资产不存在或已删除');
+    if (asset.area_id != null && Number(asset.area_id) !== Number(plan.area_id)) {
+      throw badRequest(`资产「${asset.name}」不属于平面图所在区域`);
+    }
+    if (!label) label = asset.name;
+    if (label.length > 64) label = label.slice(0, 64);
+    const existing = await db('floor_plan_markers')
+      .where({ floor_plan_id: plan.id, asset_id: asset.id })
+      .first('id');
+    if (existing) {
+      return updateMarker(db, plan.id, existing.id, { x: input.x, y: input.y });
+    }
+    // 资产有位置时顺带记下，便于按位置检索；位置和资产区域必须一致。
+    if (asset.location_id != null) {
+      const loc = await db('locations').where({ id: asset.location_id }).first();
+      if (loc && Number(loc.area_id) === Number(plan.area_id)) location = loc;
+    }
+  } else if (input.locationId != null && input.locationId !== '') {
     location = await db('locations').where({ id: Number(input.locationId) }).first();
     if (!location) throw badRequest('位置不存在');
     if (Number(location.area_id) !== Number(plan.area_id)) {
@@ -280,16 +410,18 @@ export async function addMarker(db, actor, planId, input) {
     if (!label) label = location.name;
   } else {
     // 只在图上标出房间轮廓、暂不挂资产或位置时，允许只填标签。
-    if (!label) throw badRequest('请选择位置或填写标注名称');
+    if (!label) throw badRequest('请选择资产、位置或填写标注名称');
   }
   if (label.length > 64) throw badRequest('标注名称最长 64 个字符');
-  const dup = await db('floor_plan_markers')
-    .where({ floor_plan_id: plan.id })
-    .whereRaw('LOWER(label) = ?', [label.toLowerCase()])
-    .first('id');
-  if (dup) throw conflict('同一平面图上已有同名标注', 'MARKER_EXISTS');
+  if (!asset) {
+    const dup = await db('floor_plan_markers')
+      .where({ floor_plan_id: plan.id, kind: 'room' })
+      .whereRaw('LOWER(label) = ?', [label.toLowerCase()])
+      .first('id');
+    if (dup) throw conflict('同一平面图上已有同名标注', 'MARKER_EXISTS');
+  }
   // 标注名称与位置同名、且该位置尚未在其他地方标注时，自动关联（保存平面图后即可按位置查询）。
-  if (!location && !input.locationId) {
+  if (!asset && !location && !input.locationId) {
     const match = await db('locations')
       .whereRaw('LOWER(name) = ?', [label.toLowerCase()])
       .where({ area_id: plan.area_id })
@@ -301,15 +433,17 @@ export async function addMarker(db, actor, planId, input) {
   }
   const [id] = await db('floor_plan_markers').insert({
     floor_plan_id: plan.id,
+    kind: asset ? 'asset' : 'room',
     label,
     location_id: location ? location.id : null,
+    asset_id: asset ? asset.id : null,
     x: normalizeCoord(input.x, 'X'),
     y: normalizeCoord(input.y, 'Y'),
     sort_order: input.sortOrder ?? 0,
     created_by: actor.id,
   });
   await db('floor_plans').where({ id: plan.id }).update({ updated_at: new Date() });
-  // 返回带位置名称/资产数的完整标注，前端可直接提示“已关联位置 X”。
+  // 返回带位置名称/资产信息的完整标注，前端可直接提示“已关联资产 X”。
   const rows = await loadMarkers(db, plan.id);
   return rows.find((m) => Number(m.id) === Number(id)) || mapMarker({ ...(await db('floor_plan_markers').where({ id }).first()), asset_count: 0 });
 }
@@ -323,7 +457,7 @@ export async function bindLocationMarker(db, actor, locationId, input) {
     throw badRequest('平面图所属区域与位置不一致');
   }
   const existing = await db('floor_plan_markers')
-    .where({ floor_plan_id: plan.id, location_id: locationId })
+    .where({ floor_plan_id: plan.id, location_id: locationId, kind: 'room' })
     .first('id');
   if (existing) {
     return updateMarker(db, plan.id, existing.id, { x: input.x, y: input.y });
@@ -383,6 +517,34 @@ export async function updateMarker(db, planId, markerId, input) {
       patch.location_id = location.id;
     }
   }
+  // 重新指定标注所挂的资产（null/空 表示改为房间标注）。
+  if (input.assetId !== undefined) {
+    if (input.assetId == null || input.assetId === '') {
+      patch.asset_id = null;
+      patch.kind = patch.kind || 'room';
+    } else {
+      const asset = await db('assets')
+        .where({ id: Number(input.assetId) })
+        .whereNull('deleted_at')
+        .first();
+      if (!asset) throw badRequest('资产不存在或已删除');
+      if (asset.area_id != null && Number(asset.area_id) !== Number(plan.area_id)) {
+        throw badRequest(`资产「${asset.name}」不属于平面图所在区域`);
+      }
+      const dup = await db('floor_plan_markers')
+        .where({ floor_plan_id: plan.id, asset_id: asset.id })
+        .whereNot('id', markerId)
+        .first('id');
+      if (dup) throw conflict(`资产「${asset.name}」在这张平面图上已标注过`, 'MARKER_ASSET_EXISTS');
+      patch.asset_id = asset.id;
+      patch.kind = 'asset';
+      if (input.label === undefined && !marker.label) patch.label = asset.name;
+      if (asset.location_id != null && patch.location_id === undefined) {
+        const loc = await db('locations').where({ id: asset.location_id }).first();
+        if (loc && Number(loc.area_id) === Number(plan.area_id)) patch.location_id = loc.id;
+      }
+    }
+  }
   if (input.x !== undefined) patch.x = normalizeCoord(input.x, 'X');
   if (input.y !== undefined) patch.y = normalizeCoord(input.y, 'Y');
   if (input.sortOrder !== undefined) patch.sort_order = input.sortOrder;
@@ -440,10 +602,22 @@ export async function getPublishedPlan(db, id) {
     imageUrl: `/api/public/floorplans/${plan.id}/image`,
     markers: (await loadMarkers(db, plan.id)).map((m) => ({
       id: m.id,
+      kind: m.kind,
       label: m.label,
       locationId: m.locationId,
       locationName: m.locationName,
       doorNo: m.doorNo,
+      assetId: m.assetId,
+      // 匿名端只暴露资产的基础展示字段，不含审计信息。
+      asset: m.asset ? {
+        id: m.asset.id,
+        internalCode: m.asset.internalCode,
+        name: m.asset.name,
+        model: m.asset.model,
+        statusName: m.asset.statusName,
+        statusColor: m.asset.statusColor,
+        typeName: m.asset.typeName,
+      } : null,
       x: m.x,
       y: m.y,
       assetCount: m.assetCount,

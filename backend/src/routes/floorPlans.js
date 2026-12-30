@@ -5,8 +5,8 @@ import {
 import { badRequest, parse } from '../lib/utils.js';
 import {
   addMarker, createFloorPlan, deleteFloorPlan, deleteMarker, getFloorPlan, getPlanImage,
-  listFloorPlans, listPublishedPlans, getPublishedPlan, getFloorPlansForLocation, updateFloorPlan,
-  updateMarker,
+  listFloorPlans, listPlaceableAssets, listPublishedPlans, getPublishedPlan, getFloorPlansForLocation,
+  updateFloorPlan, updateMarker,
 } from '../services/floorPlanService.js';
 import { sendAttachment } from '../services/attachmentService.js';
 
@@ -45,6 +45,12 @@ export async function floorPlanRoutes(app) {
     const { id } = parse(idParams, request.params);
     const row = await getPlanImage(app.db, id);
     return sendAttachment(reply, app.storage, { ...row, kind: 'floorplan' }, { cache: false });
+  });
+
+  // 图上“选资产”用：返回该平面图所在区域下、尚未在这张图上标注过的资产。
+  app.get('/api/admin/floorplans/:id/assets', { preHandler: operator }, async (request) => {
+    const { id } = parse(idParams, request.params);
+    return ok(await listPlaceableAssets(app.db, id, request.query || {}));
   });
 
   // multipart 的文件字段必须在遍历中立即读入 buffer，否则 for-await 会停在文件 part 上。

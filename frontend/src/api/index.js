@@ -54,6 +54,8 @@ export const floorPlanApi = {
   addMarker: (planId, payload, config = {}) => api.post(`/admin/floorplans/${planId}/markers`, payload, config),
   updateMarker: (planId, markerId, payload) => api.patch(`/admin/floorplans/${planId}/markers/${markerId}`, payload),
   removeMarker: (planId, markerId) => api.delete(`/admin/floorplans/${planId}/markers/${markerId}`),
+  // 图上“选资产”：该平面图所在区域下、尚未在这张图上标注过的资产
+  placeableAssets: (planId, params = {}) => api.get(`/admin/floorplans/${planId}/assets`, { params }),
   // <img> 标签无法带 Authorization 头，管理端底图通过 ?token= 鉴权（后端只接受同一 JWT）。
   imageUrl: (id, { admin = false } = {}) => {
     if (!admin) return `/api/public/floorplans/${id}/image`;

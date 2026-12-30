@@ -17,20 +17,48 @@
       </el-select>
       <span v-if="plan" class="plan-meta">
         <el-tag v-if="!plan.isPublished" size="small" type="warning">未发布</el-tag>
-        <span>{{ plan.markers.filter((m) => m.locationId).length }} 个位置标注</span>
+        <span>{{ roomMarkers.length }} 个位置标注 · {{ assetMarkers.length }} 台资产标注</span>
       </span>
       <span class="grow" />
       <template v-if="canManage">
+        <!-- 资产标注：选一台资产，在图上点它的位置 -->
+        <el-select
+          v-model="assetToPlace"
+          class="asset-select"
+          filterable
+          remote
+          clearable
+          reserve-keyword
+          :remote-method="searchAssets"
+          :loading="loadingAssets"
+          placeholder="选择要标注的资产"
+          @change="onAssetPick"
+        >
+          <el-option
+            v-for="a in placeableAssets"
+            :key="a.id"
+            :label="`${a.internalCode} · ${a.name}`"
+            :value="a.id"
+          >
+            <span class="opt-code">{{ a.internalCode }}</span>
+            <span class="opt-name">{{ a.name }}</span>
+            <small v-if="a.locationName" class="opt-loc">{{ a.locationName }}</small>
+          </el-option>
+        </el-select>
+        <el-button :type="placing?.asset ? 'warning' : 'primary'" :disabled="!assetToPlace" @click="startAssetPlacement">
+          <el-icon><Location /></el-icon>
+          {{ placing?.asset ? '取消放置' : '在图上标注资产' }}
+        </el-button>
+        <el-divider direction="vertical" />
         <el-input
           v-model="newLabel"
           class="label-input"
-          placeholder="新标注名称（如 8014-1 或 库房）"
+          placeholder="房间名（如 8014-1）"
           clearable
           @keyup.enter="startPlacement"
         />
-        <el-button :type="placing ? 'warning' : 'primary'" @click="startPlacement">
-          <el-icon><Location /></el-icon>
-          {{ placing ? '取消放置' : '在图上添加位置' }}
+        <el-button :type="placing && !placing.asset ? 'warning' : 'default'" @click="startPlacement">
+          {{ placing && !placing.asset ? '取消放房间' : '添加房间' }}
         </el-button>
       </template>
     </div>
@@ -60,19 +88,45 @@
 
     <div v-if="plan" class="dp-marker-list">
       <div class="list-head">
-        <span class="list-title">位置标注</span>
+        <span class="list-title">图上标注</span>
         <span class="list-count">{{ markers.length }} 个</span>
+        <span class="grow" />
+        <el-radio-group v-model="markerFilter" size="small">
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="asset">资产 {{ assetMarkers.length }}</el-radio-button>
+          <el-radio-button value="room">房间 {{ roomMarkers.length }}</el-radio-button>
+        </el-radio-group>
       </div>
-      <el-table :data="markers" size="small" class="marker-table" :max-height="260" @row-click="onSelectMarker">
-        <el-table-column prop="label" label="标注名称" min-width="150" />
-        <el-table-column label="关联位置" min-width="150">
+      <el-table :data="filteredMarkers" size="small" class="marker-table" :max-height="260" @row-click="onSelectMarker">
+        <el-table-column label="类型" width="76">
+          <template #default="{ row }">
+            <el-tag :type="row.kind === 'asset' ? 'primary' : 'info'" size="small" effect="plain">
+              {{ row.kind === 'asset' ? '资产' : '房间' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="标注 / 资产" min-width="230">
+          <template #default="{ row }">
+            <template v-if="row.kind === 'asset' && row.asset">
+              <span class="mono">{{ row.asset.internalCode }}</span>
+              <span class="asset-name"> {{ row.asset.name }}</span>
+              <el-tag v-if="row.asset.deleted" size="small" type="danger" effect="plain">已删除</el-tag>
+            </template>
+            <template v-else>{{ row.label }}</template>
+          </template>
+        </el-table-column>
+        <el-table-column label="所在位置" min-width="150">
           <template #default="{ row }">
             <span v-if="row.locationId">{{ row.locationName }}<small v-if="row.doorNo"> · {{ row.doorNo }}</small></span>
+            <span v-else-if="row.kind === 'asset'" class="muted">—</span>
             <span v-else class="muted">未关联位置</span>
           </template>
         </el-table-column>
-        <el-table-column label="资产" width="80" align="center">
-          <template #default="{ row }">{{ row.locationId ? (row.assetCount ?? 0) : '—' }}</template>
+        <el-table-column label="房间资产数" width="100" align="center">
+          <template #default="{ row }">
+            <template v-if="row.kind === 'room'">{{ row.locationId ? (row.assetCount ?? 0) : '—' }}</template>
+            <template v-else>—</template>
+          </template>
         </el-table-column>
         <!-- 删除列直接加 v-if；不要用 <template v-if #default> 包住列，
              那会覆盖 el-table 的默认插槽，把前面的列全部丢掉。 -->
@@ -83,7 +137,7 @@
         </el-table-column>
       </el-table>
       <p class="list-note">
-        图标上的数字表示该位置关联的资产数量；登记资产时选择“区域 + 位置”即可自动统计。
+        “资产”标注是一台设备在图上的具体位置；“房间”标注是一个位置（房间），图标上的数字是该位置下的资产数量。
       </p>
     </div>
   </div>
@@ -116,11 +170,22 @@ const loadingPlans = ref(false);
 const selectedMarkerId = ref(null);
 const placing = ref(null);
 const newLabel = ref('');
+const assetToPlace = ref(null);
+const placeableAssets = ref([]);
+const loadingAssets = ref(false);
+const markerFilter = ref('all');
 
 const markers = computed(() => {
   const list = [...(plan.value?.markers || [])];
   if (placing.value?.preview) list.push(placing.value.preview);
   return list;
+});
+const assetMarkers = computed(() => (plan.value?.markers || []).filter((m) => m.kind === 'asset'));
+const roomMarkers = computed(() => (plan.value?.markers || []).filter((m) => m.kind !== 'asset'));
+const filteredMarkers = computed(() => {
+  if (markerFilter.value === 'asset') return assetMarkers.value;
+  if (markerFilter.value === 'room') return roomMarkers.value;
+  return markers.value;
 });
 const imageUrl = computed(() => {
   if (!plan.value) return '';
@@ -148,6 +213,11 @@ async function loadPlan() {
     plan.value = canManage.value ? await floorPlanApi.detail(planId.value) : await floorPlanApi.publishedDetail(planId.value);
     const marker = route.query.marker ? Number(route.query.marker) : null;
     selectedMarkerId.value = marker || selectedMarkerId.value;
+    if (canManage.value) {
+      // 已标注的资产不能重复选，切换平面图/新增标注后刷新候选列表
+      assetToPlace.value = null;
+      searchAssets('');
+    }
   } catch (err) {
     plan.value = null;
     ElMessage.error(err?.message || '平面图加载失败');
@@ -178,10 +248,65 @@ watch(planParam, async (value) => {
 });
 
 function startPlacement() {
-  if (placing.value) { placing.value = null; return; }
+  if (placing.value && !placing.value.asset) { placing.value = null; return; }
   const label = newLabel.value.trim();
-  if (!label) { ElMessage.warning('请先填写标注名称'); return; }
-  placing.value = { label, preview: { id: 'draft', label, x: 0, y: 0, draft: true, locationId: null } };
+  if (!label) { ElMessage.warning('请先填写房间名'); return; }
+  placing.value = { label, preview: { id: 'draft', label, kind: 'room', x: 0, y: 0, draft: true, locationId: null } };
+}
+
+// ---- 资产标注：选一台资产 → 在图上点它的位置 ----
+async function searchAssets(keyword) {
+  if (!plan.value) return;
+  loadingAssets.value = true;
+  try {
+    placeableAssets.value = await floorPlanApi.placeableAssets(plan.value.id, {
+      keyword: keyword || undefined,
+      limit: 50,
+    });
+  } catch {
+    placeableAssets.value = [];
+  } finally {
+    loadingAssets.value = false;
+  }
+}
+
+async function onAssetPick() {
+  placing.value = null;
+  await searchAssets('');
+}
+
+function startAssetPlacement() {
+  if (placing.value?.asset) { placing.value = null; return; }
+  const asset = placeableAssets.value.find((a) => Number(a.id) === Number(assetToPlace.value));
+  if (!asset) { ElMessage.warning('请先选择要标注的资产'); return; }
+  placing.value = {
+    asset,
+    label: asset.name,
+    preview: {
+      id: 'draft', kind: 'asset', label: asset.name, asset: { internalCode: asset.internalCode },
+      x: 0, y: 0, draft: true, locationId: null,
+    },
+  };
+}
+
+async function placeAsset(x, y) {
+  const asset = placing.value.asset;
+  try {
+    const marker = await floorPlanApi.addMarker(
+      plan.value.id,
+      { assetId: asset.id, x, y },
+      { silent: true },
+    );
+    selectedMarkerId.value = marker.id;
+    placing.value = null;
+    assetToPlace.value = null;
+    await loadPlan();
+    await searchAssets('');
+    ElMessage.success(`已标注资产「${asset.internalCode} ${asset.name}」`);
+  } catch (err) {
+    placing.value = null;
+    ElMessage.error(err?.message || '资产标注失败');
+  }
 }
 
 function onSelectMarker(marker) {
@@ -192,6 +317,7 @@ async function onPlace({ x, y }) {
   if (!placing.value) return;
   placing.value.preview.x = x;
   placing.value.preview.y = y;
+  if (placing.value.asset) { await placeAsset(x, y); return; }
   const label = placing.value.label;
   try {
     // 标注名称与“位置”同名时自动绑定该位置（位置需属于当前平面图所在区域）
@@ -236,7 +362,7 @@ async function onPlace({ x, y }) {
     newLabel.value = '';
     placing.value = null;
     await loadPlan();
-    ElMessage.success(locationId ? `已添加标注并关联位置「${marker.locationName}」` : '已添加标注（可稍后在资产录入或位置管理中关联）');
+    ElMessage.success(locationId ? `已添加房间标注并关联位置「${marker.locationName}」` : '已添加房间标注（可稍后在位置管理中关联）');
   } catch (err) {
     // 失败也退出放置模式，避免草稿点一直留在图上、再次点击重复报错
     placing.value = null;
@@ -265,8 +391,10 @@ async function onMoveMarker({ id, x, y }) {
 }
 
 async function removeMarker(marker) {
+  const isAsset = marker.kind === 'asset';
+  const what = isAsset ? `资产标注「${marker.asset?.internalCode || ''} ${marker.label}」` : `房间标注「${marker.label}」`;
   try {
-    await ElMessageBox.confirm(`确定删除标注「${marker.label}」吗？只删除平面图上的标记，不影响位置和资产。`, '删除标注', { type: 'warning' });
+    await ElMessageBox.confirm(`确定删除${what}吗？只删除平面图上的标记，不影响位置和资产。`, '删除标注', { type: 'warning' });
   } catch { return; }
   try {
     await floorPlanApi.removeMarker(plan.value.id, marker.id);
@@ -281,7 +409,11 @@ async function removeMarker(marker) {
 <style scoped>
 .floorplan-page { display: flex; flex-direction: column; gap: 14px; }
 .dp-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.plan-select { width: 300px; }
+.plan-select { width: 260px; }
+.asset-select { width: 300px; }
+.opt-code { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
+.opt-name { margin-left: 6px; }
+.opt-loc { margin-left: 8px; color: var(--muted-light); }
 .plan-meta { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .grow { flex: 1; }
 .label-input { width: 230px; }
@@ -292,9 +424,11 @@ async function removeMarker(marker) {
 .list-title { font-size: 13px; color: var(--ink); font-weight: 600; }
 .list-count { font-size: 11.5px; color: var(--muted); }
 .marker-table { cursor: pointer; }
+.mono { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
+.asset-name { margin-left: 4px; color: var(--ink); }
 .muted { color: var(--muted-light); }
 .list-note { margin: 10px 2px 0; font-size: 11px; color: var(--muted-light); }
 @media (max-width: 720px) {
-  .plan-select, .label-input { width: 100%; }
+  .plan-select, .label-input, .asset-select { width: 100%; }
 }
 </style>

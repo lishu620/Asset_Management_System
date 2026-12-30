@@ -93,6 +93,9 @@
             >
               <el-icon><MapLocation /></el-icon>
               <span>{{ link.title }}</span>
+              <el-tag size="small" :type="link.kind === 'asset' ? 'primary' : 'info'" effect="plain">
+                {{ link.kind === 'asset' ? '本资产' : '所在房间' }}
+              </el-tag>
               <small>{{ link.label }}</small>
             </router-link>
           </div>

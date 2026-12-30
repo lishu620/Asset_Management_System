@@ -212,6 +212,8 @@ export const floorPlanUpdateSchema = z.object({
 export const markerSchema = z.object({
   label: z.string().trim().max(64).optional(),
   locationId: nullableBodyId,
+  // 直接标注一台资产（一台资产在图上只占一个点）
+  assetId: nullableBodyId,
   x: markerCoord,
   y: markerCoord,
   sortOrder: z.coerce.number().int().min(0).max(99999).optional(),
@@ -221,6 +223,7 @@ export const markerUpdateSchema = z.object({
   label: z.string().trim().min(1, '标注名称不能为空').max(64).optional(),
   planId: z.coerce.number().int().positive().optional(),
   locationId: nullableBodyId,
+  assetId: nullableBodyId,
   x: markerCoord.optional(),
   y: markerCoord.optional(),
   sortOrder: z.coerce.number().int().min(0).max(99999).optional(),

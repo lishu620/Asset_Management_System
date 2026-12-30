@@ -253,17 +253,17 @@
                   />
                 </el-select>
                 <el-button
-                  v-if="!isEdit && form.areaId"
+                  v-if="form.areaId"
                   size="small"
                   :type="planEditorOpen ? 'warning' : 'default'"
-                  @click="planEditorOpen = !planEditorOpen"
+                  @click="togglePlanEditor"
                 >
                   <el-icon><MapLocation /></el-icon>
                   {{ planEditorOpen ? '收起平面图' : (planMarkerCount ? `平面图 ${planMarkerCount}` : '图上定位') }}
                 </el-button>
               </div>
             </el-form-item>
-            <div v-if="planEditorOpen && !isEdit && form.areaId" class="plan-editor span-3">
+            <div v-if="planEditorOpen && form.areaId" class="plan-editor span-3">
               <div class="plan-editor-head">
                 <el-select v-model="planChoice" placeholder="选择该区域的平面图" style="width: 240px" @change="loadPlanEditor">
                   <el-option v-for="p in areaPlans" :key="p.id" :label="p.title" :value="p.id" />
@@ -271,13 +271,13 @@
                 <el-button
                   size="small"
                   :type="planPlacing ? 'warning' : 'primary'"
-                  :disabled="!planChoice || !form.locationId"
+                  :disabled="!planChoice || (!form.locationId && !form.name)"
                   @click="planPlacing = !planPlacing"
                 >
-                  <el-icon><Location /></el-icon>{{ planPlacing ? '取消放置' : '在图上标注该位置' }}
+                  <el-icon><Location /></el-icon>{{ planPlacing ? '取消放置' : '在图上标注' }}
                 </el-button>
                 <span class="plan-editor-tip">
-                  {{ form.locationId ? '点击平面图添加或更新该位置的标注' : '先在“位置”中选择或新建位置，再在图上标注' }}
+                  {{ isEdit ? '点击平面图把这台资产标到图上（可拖动微调）' : (form.locationId ? '点击平面图：这台资产标注到图上（同时记录所在位置）' : '先填写资产名称或在“位置”中选择位置，再在图上标注') }}
                 </span>
               </div>
               <FloorPlanCanvas
@@ -286,7 +286,7 @@
                 :image-url="planEditorImage"
                 :active-id="planMarkerId"
                 interactive
-                :placing="planPlacing && form.locationId ? { label: selectedLocationName } : null"
+                :placing="planPlacing && (form.locationId || form.name) ? { label: form.name || selectedLocationName } : null"
                 @place="onPlanPlace"
                 @move="onPlanMove"
               />
@@ -591,7 +591,12 @@ const selectedLocationName = computed(() => {
   const hit = meta.locations.find((location) => Number(location.id) === Number(form.locationId));
   return hit?.name || '';
 });
-const planEditorMarkers = computed(() => (planDetail.value?.markers || []).filter((m) => !m.locationId || Number(m.locationId) === Number(form.locationId)));
+const planEditorMarkers = computed(() => {
+  const list = (planDetail.value?.markers || []).filter((m) => m.kind === 'asset' || !m.locationId || Number(m.locationId) === Number(form.locationId));
+  return list;
+});
+// 资产尚未创建时的待打点坐标：保存成功后自动把新资产标到图上。
+const pendingPlanMarker = ref(null);
 const planEditorImage = computed(() => (planDetail.value ? resolveApiUrl(floorPlanApi.imageUrl(planDetail.value.id, { admin: true })) : ''));
 const planMarkerCount = computed(() => (areaPlans.value.find((p) => p.id === planChoice.value)?.markerCount ?? 0));
 
@@ -604,10 +609,20 @@ async function loadAreaPlans() {
   await loadPlanEditor();
 }
 
+// 展开/收起平面图；编辑已有资产时打开抽屉不会预加载平面图，展开时再取。
+async function togglePlanEditor() {
+  planEditorOpen.value = !planEditorOpen.value;
+  if (planEditorOpen.value) await loadAreaPlans();
+  else planPlacing.value = false;
+}
+
 async function loadPlanEditor() {
   planPlacing.value = false;
   planDetail.value = planChoice.value ? await floorPlanApi.detail(planChoice.value).catch(() => null) : null;
-  const mine = (planDetail.value?.markers || []).find((m) => Number(m.locationId) === Number(form.locationId));
+  const markers = planDetail.value?.markers || [];
+  const mine = isEdit.value
+    ? markers.find((m) => m.kind === 'asset' && Number(m.assetId) === Number(props.assetId))
+    : markers.find((m) => m.kind === 'room' && Number(m.locationId) === Number(form.locationId));
   planMarkerId.value = mine?.id ?? null;
 }
 
@@ -616,20 +631,47 @@ watch(() => form.areaId, () => {
 });
 watch(() => form.locationId, () => {
   if (!planEditorOpen.value) return;
-  planMarkerId.value = (planDetail.value?.markers || []).find((m) => Number(m.locationId) === Number(form.locationId))?.id ?? null;
+  planMarkerId.value = (planDetail.value?.markers || [])
+    .find((m) => m.kind === 'room' && Number(m.locationId) === Number(form.locationId))?.id ?? null;
 });
 
 async function onPlanPlace({ x, y }) {
-  if (!form.locationId) { ElMessage.warning('请先在“位置”中选择位置'); return; }
+  // 新增资产时资产还没有 ID，先记住坐标，保存成功后一起提交。
+  if (!isEdit.value) {
+    pendingPlanMarker.value = planChoice.value
+      ? { floorPlanId: planChoice.value, x, y, locationId: form.locationId || null }
+      : null;
+    planPlacing.value = false;
+    if (pendingPlanMarker.value) {
+      planDetail.value = planDetail.value
+        ? {
+            ...planDetail.value,
+            markers: [
+              ...(planDetail.value.markers || []).filter((m) => m.kind !== 'asset' || Number(m.assetId) !== Number(detail.value?.id)),
+              {
+                id: 'pending', kind: 'asset', isPending: true,
+                label: form.name || selectedLocationName.value || '新资产',
+                asset: { internalCode: '保存后生成', name: form.name || '' },
+                x, y, locationId: form.locationId || null,
+              },
+            ],
+          }
+        : planDetail.value;
+    }
+    ElMessage.success('已标记位置，保存资产后会自动标注到平面图');
+    return;
+  }
+  if (!isEdit.value) { ElMessage.warning('请先填写资产名称或选择位置'); return; }
   try {
-    const existing = (planDetail.value?.markers || []).find((m) => Number(m.locationId) === Number(form.locationId));
-    const marker = existing
-      ? await floorPlanApi.updateMarker(planChoice.value, existing.id, { x, y })
-      : await floorPlanApi.addMarker(planChoice.value, { label: selectedLocationName.value, locationId: form.locationId, x, y });
+    // 编辑已有资产：把“这台资产”标到图上（而不是标房间）
+    const mine = (planDetail.value?.markers || []).find((m) => m.kind === 'asset' && Number(m.assetId) === Number(props.assetId));
+    const marker = mine
+      ? await floorPlanApi.updateMarker(planChoice.value, mine.id, { x, y })
+      : await floorPlanApi.addMarker(planChoice.value, { assetId: props.assetId, x, y }, { silent: true });
     planMarkerId.value = marker.id;
     planPlacing.value = false;
     planDetail.value = await floorPlanApi.detail(planChoice.value);
-    ElMessage.success('平面图标注已保存');
+    ElMessage.success('已把这台资产标注到平面图');
   } catch (err) {
     ElMessage.error(err?.message || '标注失败');
   }
@@ -1099,6 +1141,13 @@ async function handleSave() {
         return;
       }
       ElMessage.success(`资产已创建，编号 ${asset.internalCode}`);
+      // 新建时在图上点过的位置：资产创建成功后自动标到平面图上
+      if (pendingPlanMarker.value) {
+        const target = pendingPlanMarker.value;
+        pendingPlanMarker.value = null;
+        floorPlanApi.addMarker(target.floorPlanId, { assetId: asset.id, x: target.x, y: target.y }, { silent: true })
+          .catch((err) => ElMessage.warning(`资产已创建，但平面图标注失败：${err?.message || '请到“平面图标注”中重新标注'}`));
+      }
       clearPending();
       emit('saved', asset);
       emit('update:modelValue', false);

@@ -188,15 +188,19 @@
 | POST | `/admin/floorplans` | 操作员 | multipart：`file`（PNG/JPG/WebP，≤20MB）、`areaId`、`title`、`isPublished`；同区域标题唯一 |
 | PATCH | `/admin/floorplans/:id` | 操作员 | 改 `title` / `isPublished`；改 `areaId` 前必须先清空该图上的标注点 |
 | DELETE | `/admin/floorplans/:id` | 操作员 | 删除平面图、其标注点与底图文件 |
-| POST | `/admin/floorplans/:id/markers` | 操作员 | `{label,locationId?,x,y}`；`locationId` 必须属于平面图所在区域；同名标注 409 |
-| PATCH | `/admin/floorplans/:planId/markers/:id` | 操作员 | 改名称、坐标、关联位置；可传 `planId` 同区域内换图 |
+| POST | `/admin/floorplans/:id/markers` | 操作员 | `{label?,assetId?,locationId?,x,y}`；`assetId` 表示直接把一台资产标到图上，`locationId` 表示标一个位置（房间）；二者区域必须与平面图一致 |
+| PATCH | `/admin/floorplans/:planId/markers/:id` | 操作员 | 改名称、坐标、关联位置/资产；可传 `planId` 同区域内换图 |
 | DELETE | `/admin/floorplans/:planId/markers/:id` | 操作员 | 删除标注点（不影响位置与资产） |
+| GET | `/admin/floorplans/:id/assets` | 操作员 | 该平面图所在区域下、尚未在这张图上标注过的资产；`keyword,limit` |
 | GET | `/admin/locations/:id/floor-plan-markers` | 操作员 | 该位置挂在不同平面图上的标注点 |
 | POST | `/admin/locations/:id/floor-plan-markers` | 操作员 | `{floorPlanId,x,y}` 在指定图上为该位置打点；已有则只更新坐标 |
 | PUT | `/admin/locations/:id/floor-plan-markers` | 操作员 | `{markers:[...]}` 整表替换该位置的标注点 |
 
 - 坐标 `x`/`y` 为 0~1 的比例值，前端按图片实际尺寸换算，换分辨率不影响位置。
-- 标注名与同区域内的位置同名、且该位置尚未被标注过时，系统自动关联，操作员只需在图上写房间名。
+- 标注点有两种 `kind`：`asset`（一台设备在图上的具体位置）与 `room`（一个位置/房间）。资产标注带 `assetId`，返回体里附 `asset{internalCode,name,model,statusName,statusColor,typeName}`。
+- 同一张图上同一台资产只能有一个点：重复提交同一个 `assetId` 会更新原坐标而不是新增。换 `assetId` 到已被占用的资产返回 409 `MARKER_ASSET_EXISTS`。
+- 资产标注会自动带上该资产的位置（仅当位置与平面图同区域），资产详情里的 `floorPlanMarkers` 会同时返回“本资产”的点（`kind=asset`）和“所在房间”的点（`kind=room`）。
+- 房间标注名与同区域内的位置同名、且该位置尚未被标注过时，系统自动关联，操作员只需在图上写房间名。
 - 新建/编辑位置时若同区域有同名未关联标注，会自动挂上（`floor-plan-markers` 随位置一起保存）。
 - 匿名端只能看到 `isPublished=true` 的平面图；未发布的平面图其上标注对匿名不可见。
 - 仅支持 PNG / JPG / WebP 底图；SVG 不接受（可内嵌脚本，有 XSS 风险）。
@@ -225,7 +229,8 @@
 | `NOT_FOUND` | 404 | 数据不存在 |
 | `INTERNAL_CODE_EXISTS` | 409 | 内部编号已被同编号类型的在用资产占用；已删除资产的编号可重新使用 |
 | `CODE_TYPE_EXISTS` / `CODE_TYPE_IN_USE` / `CODE_TYPE_LAST` | 409 | 编号类型重名 / 已被资产引用不能删除 / 至少保留一个编号类型 |
-| `MARKER_EXISTS` | 409 | 同一平面图上已有同名标注 |
+| `MARKER_EXISTS` | 409 | 同一平面图上已有同名房间标注 |
+| `MARKER_ASSET_EXISTS` | 409 | 该资产在这张平面图上已标注过 |
 | `FLOOR_PLAN_EXISTS` | 409 | 同一区域下已存在同名平面图 |
 | `FLOOR_PLAN_HAS_MARKERS` | 409 | 平面图上已有标注点，不能更换所属区域 |
 | `STATUS_IN_USE` / `NODE_IN_USE` / `FIELD_IN_USE` / `PREFIX_IN_USE` / `ASSET_TYPE_IN_USE` | 409 | 字典被引用，禁止删除 |

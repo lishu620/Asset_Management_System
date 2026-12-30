@@ -27,6 +27,7 @@
         :class="{
           active: activeId != null && Number(activeId) === Number(marker.id),
           'is-draft': marker.draft,
+          'is-asset': marker.kind === 'asset',
         }"
         :style="{ left: `${marker.x * 100}%`, top: `${marker.y * 100}%` }"
         :title="markerTitle(marker)"
@@ -80,9 +81,14 @@ const cursor = computed(() => {
 
 function markerTitle(marker) {
   const parts = [marker.label];
-  if (marker.doorNo) parts.push(`门牌 ${marker.doorNo}`);
-  if (marker.assetCount) parts.push(`${marker.assetCount} 台资产`);
-  return parts.join(' · ');
+  if (marker.kind === 'asset') {
+    parts.push(marker.asset?.internalCode || '资产');
+    if (marker.asset?.statusName) parts.push(marker.asset.statusName);
+  } else {
+    if (marker.doorNo) parts.push(`门牌 ${marker.doorNo}`);
+    if (marker.assetCount) parts.push(`${marker.assetCount} 台资产`);
+  }
+  return parts.filter(Boolean).join(' · ');
 }
 
 function onImageLoad(event) {
@@ -171,6 +177,14 @@ function onDragEnd(event) {
 .marker:hover { transform: translate(-50%, -50%) scale(1.06); box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18); }
 .marker.active { border-color: var(--brand-600, #2563eb); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); }
 .marker.is-draft { border-style: dashed; opacity: 0.85; }
+/* 资产标注：方角 + 品牌色边框，与房间标注（圆角白底）区分 */
+.marker.is-asset {
+  border-radius: 8px;
+  border-color: rgba(37, 99, 235, 0.55);
+  background: rgba(239, 246, 255, 0.96);
+}
+.marker.is-asset .marker-dot { background: #0f172a; box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.16); }
+.marker.is-asset.active { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.28); }
 .marker-dot {
   width: 10px; height: 10px; border-radius: 50%;
   background: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
