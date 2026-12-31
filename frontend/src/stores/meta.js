@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { dictApi, metaApi } from '@/api/index.js';
+import { metaApi } from '@/api/index.js';
 import { buildTree, readStorage, writeStorage } from '@/utils/index.js';
 import { scopedStorageKey } from '@/utils/runtime.js';
 
@@ -18,6 +18,9 @@ function normalizeTemplates(raw) {
       required: Boolean(item.required),
       showInList: item.showInList !== false,
       sortOrder: item.sortOrder ?? 0,
+      // 关联资产字段：有 refAssetTypeId + refFieldKey 时表单改为下拉选择另一类资产
+      refAssetTypeId: item.refAssetTypeId ?? null,
+      refFieldKey: item.refFieldKey || null,
     });
     byType.set(Number(item.assetTypeId), list);
   }
@@ -45,7 +48,6 @@ export const useMetaStore = defineStore('meta', {
     areas: [],
     locations: [],
     templatesByType: new Map(),
-    codeTypes: [],
     loaded: false,
     loading: null,
     refreshing: false,
@@ -55,8 +57,6 @@ export const useMetaStore = defineStore('meta', {
   getters: {
     activeStatuses: (state) => state.statuses.filter((s) => s.isActive),
     activeAssetTypes: (state) => state.assetTypes.filter((t) => t.isActive),
-    activeCodeTypes: (state) => state.codeTypes.filter((t) => t.isActive),
-    codeTypeMap: (state) => new Map(state.codeTypes.map((t) => [Number(t.id), t])),
     departmentTree: (state) => buildTree(state.departments),
     areaTree: (state) => buildTree(state.areas),
     locationTree: (state) => buildTree(state.locations),
@@ -125,15 +125,6 @@ export const useMetaStore = defineStore('meta', {
       } finally {
         this.refreshing = false;
       }
-    },
-    // 编号类型只有登录用户能读取（需操作员权限），因此与公开基础数据分开加载。
-    async fetchCodeTypes(force = false) {
-      if (this.codeTypes.length && !force) return;
-      const types = await dictApi.codeTypes();
-      this.codeTypes = (types || []).map((t) => ({
-        ...t,
-        isActive: t.isActive === true || t.isActive === 1,
-      }));
     },
     statusName(id) {
       return this.statusMap.get(Number(id))?.name || '—';

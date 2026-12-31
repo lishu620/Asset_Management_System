@@ -32,13 +32,6 @@
       :options="typeOptions"
     />
 
-    <ExcelFilter
-      v-if="codeTypeOptions.length"
-      v-model="local.codeTypeIds"
-      label="编号类型"
-      :options="codeTypeOptions"
-    />
-
     <el-tree-select
       v-model="local.departmentId"
       class="tree-select"
@@ -102,7 +95,6 @@ const defaults = {
   keyword: '',
   statusIds: [],
   typeIds: [],
-  codeTypeIds: [],
   departmentId: null,
   areaId: null,
   locationId: null,
@@ -155,13 +147,6 @@ const typeOptions = computed(() =>
   })),
 );
 
-const codeTypeOptions = computed(() =>
-  meta.codeTypes.map((t) => ({
-    label: t.isActive ? t.name : `${t.name}（已停用）`,
-    value: t.id,
-  })),
-);
-
 const locationOptions = computed(() =>
   local.areaId
     ? meta.locations.filter((location) => Number(location.areaId) === Number(local.areaId))
@@ -186,7 +171,6 @@ const hasActiveFilters = computed(() =>
   Boolean(local.keyword) ||
   local.statusIds.length > 0 ||
   local.typeIds.length > 0 ||
-  local.codeTypeIds.length > 0 ||
   local.departmentId != null ||
   local.areaId != null ||
   local.locationId != null,

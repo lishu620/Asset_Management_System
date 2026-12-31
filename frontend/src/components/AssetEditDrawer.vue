@@ -92,20 +92,6 @@
               </el-select>
             </el-form-item>
 
-            <el-form-item v-if="!isEdit" label="编号类型" prop="codeTypeId">
-              <el-select v-model="form.codeTypeId" placeholder="选择编号类型" popper-class="asset-form-popper" style="width: 100%">
-                <el-option
-                  v-for="t in codeTypeOptions"
-                  :key="t.id"
-                  :label="t.isActive ? t.name : `${t.name}（已停用）`"
-                  :value="t.id"
-                />
-              </el-select>
-            </el-form-item>
-            <el-form-item v-else label="编号类型">
-              <el-input :model-value="detail?.codeType?.name || '—'" disabled />
-            </el-form-item>
-
             <el-form-item v-if="!isEdit" label="内部编号方式" class="span-2">
               <div class="code-mode">
                 <el-select
@@ -164,7 +150,7 @@
                 <el-form-item v-else prop="internalCode" class="inline-form-item">
                   <el-input
                     :model-value="form.internalCode"
-                    placeholder="例如：ZC0012、BG-DN-0044、IN-20-06-069(计算)（同编号类型内唯一，创建后不可修改）"
+                    placeholder="例如：ZC0012、BG-DN-0044、IN-20-06-069(计算)"
                     maxlength="64"
                     autocapitalize="characters"
                     autocorrect="off"
@@ -182,9 +168,17 @@
               </div>
             </el-form-item>
 
-            <el-form-item v-else label="内部编号">
-              <el-input :model-value="detail?.internalCode" disabled />
-              <div class="field-hint">内部编号在同一编号类型内唯一，创建后不可修改；删除后编号可重新使用。</div>
+            <el-form-item v-else label="内部编号" prop="internalCode">
+              <el-input
+                :model-value="form.internalCode"
+                maxlength="64"
+                autocapitalize="characters"
+                autocorrect="off"
+                spellcheck="false"
+                enterkeyhint="done"
+                @update:model-value="onInternalCodeInput"
+              />
+              <div class="field-hint">编号可以随时修改，改动会记入操作履历；系统不强制编号唯一（旧账中存在同号资产）。</div>
             </el-form-item>
 
             <el-form-item label="财务编号">
@@ -317,10 +311,30 @@
               :key="field.fieldId"
               :label="field.label"
               :required="field.required"
-              :class="{ 'span-2': field.dataType === 'textarea' }"
+              :class="{ 'span-2': field.dataType === 'textarea' || isRefField(field) }"
             >
+              <!-- 关联资产字段：下拉直接选另一类资产，避免手工输入编号出错 -->
               <el-select
-                v-if="field.dataType === 'select'"
+                v-if="isRefField(field)"
+                v-model="customValues[field.fieldId]"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                clearable
+                filterable
+                popper-class="asset-form-popper"
+                :placeholder="refPlaceholder(field)"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="option in refOptionsMap[field.fieldId] || []"
+                  :key="option.id"
+                  :label="`${option.code || option.internalCode || '（无编号）'} · ${option.name}`"
+                  :value="String(option.id)"
+                />
+              </el-select>
+              <el-select
+                v-else-if="field.dataType === 'select'"
                 v-model="customValues[field.fieldId]"
                 clearable
                 filterable
@@ -524,7 +538,6 @@ const form = reactive({
   internalCodeSuffix: '',
   name: '',
   typeId: null,
-  codeTypeId: null,
   statusId: null,
   departmentId: null,
   areaId: null,
@@ -534,13 +547,15 @@ const form = reactive({
   remark: '',
 });
 const customValues = reactive({});
+// 关联资产字段的可选项：fieldId -> [{ id, code, name, typeName }]
+const refOptionsMap = reactive({});
+
+const internalCodePattern = /^[A-Z0-9_.\-/()（）\u4e00-\u9fa5]{1,64}$/;
+const internalCodeMessage = '1-64 位，可含字母、数字、下划线、中划线、点、斜杠、括号和中文，不能有空格';
 
 const rules = computed(() => ({
   name: [{ required: true, message: '请输入资产名称', trigger: 'blur' }],
   typeId: [{ required: true, message: '请选择资产类型', trigger: 'change' }],
-  codeTypeId: !isEdit.value
-    ? [{ required: true, message: '请选择编号类型', trigger: 'change' }]
-    : [],
   statusId: [{ required: true, message: '请选择资产状态', trigger: 'change' }],
   prefixId: !isEdit.value && form.mode !== 'manual'
     ? [{ required: true, message: '请选择编号前缀', trigger: 'change' }]
@@ -551,14 +566,11 @@ const rules = computed(() => ({
         { pattern: /^\d{1,10}$/, message: '编号后缀只能是 1-10 位数字', trigger: 'blur' },
       ]
     : [],
-  internalCode: form.mode === 'manual' && !isEdit.value
+  // 手工填写（新建）与编辑已有资产时都校验编号：允许修改，但字符规则一致。
+  internalCode: (isEdit.value || form.mode === 'manual')
     ? [
         { required: true, message: '请输入内部编号', trigger: 'blur' },
-        {
-          pattern: /^[A-Z0-9_.\-/()（）\u4e00-\u9fa5]{1,64}$/,
-          message: '1-64 位，可含字母、数字、下划线、中划线、点、斜杠、括号和中文，不能有空格',
-          trigger: 'blur',
-        },
+        { pattern: internalCodePattern, message: internalCodeMessage, trigger: 'blur' },
       ]
     : [],
 }));
@@ -570,14 +582,6 @@ const typeOptions = computed(() => {
   const list = [...meta.activeAssetTypes];
   if (isEdit.value && detail.value) {
     const current = meta.assetTypes.find((type) => Number(type.id) === Number(detail.value.type.id));
-    if (current && !list.some((type) => Number(type.id) === Number(current.id))) list.push(current);
-  }
-  return list;
-});
-const codeTypeOptions = computed(() => {
-  const list = [...meta.activeCodeTypes];
-  if (isEdit.value && detail.value?.codeType) {
-    const current = meta.codeTypes.find((type) => Number(type.id) === Number(detail.value.codeType.id));
     if (current && !list.some((type) => Number(type.id) === Number(current.id))) list.push(current);
   }
   return list;
@@ -736,8 +740,36 @@ watch(
   },
 );
 
+// 关联资产字段：是否关联、下拉占位、可选项加载。
+function isRefField(field) {
+  return Boolean(field?.refAssetTypeId && field?.refFieldKey);
+}
+
+function refPlaceholder(field) {
+  const typeName = meta.typeMap.get(Number(field.refAssetTypeId))?.name;
+  return typeName ? `从“${typeName}”中选择（可多选）` : '从关联资产中选择（可多选）';
+}
+
+async function loadRefOptions() {
+  for (const field of templateFields.value) {
+    if (!isRefField(field) || refOptionsMap[field.fieldId]) continue;
+    if (!offline.online) continue;
+    try {
+      const data = await dictApi.refOptions(field.fieldId);
+      refOptionsMap[field.fieldId] = data?.items || [];
+    } catch {
+      refOptionsMap[field.fieldId] = [];
+    }
+  }
+}
+
+watch(() => form.typeId, () => {
+  // 切换资产类型后按新模板加载关联字段选项
+  for (const key of Object.keys(refOptionsMap)) delete refOptionsMap[key];
+  loadRefOptions();
+});
+
 async function loadPrefixes() {
-  const cached = readStorage(PREFIX_CACHE_KEY, []);
   const hasCache = Array.isArray(cached) && cached.length > 0;
   if (hasCache) prefixes.value = cached;
   const commit = (data) => {
@@ -767,7 +799,6 @@ function applyDraftToForm(record, identityPhotos) {
   form.internalCodeSuffix = payload.internalCodeSuffix || '';
   form.name = payload.name || '';
   form.typeId = payload.typeId ?? null;
-  form.codeTypeId = payload.codeTypeId ?? meta.activeCodeTypes[0]?.id ?? null;
   form.statusId = payload.statusId ?? null;
   form.departmentId = payload.departmentId ?? null;
   form.areaId = payload.areaId ?? null;
@@ -776,8 +807,14 @@ function applyDraftToForm(record, identityPhotos) {
   form.financeCode = payload.financeCode || '';
   form.remark = payload.remark || '';
   for (const key of Object.keys(customValues)) delete customValues[key];
+  const draftTemplate = meta.fieldsForType(form.typeId);
   for (const field of payload.customFields || []) {
-    customValues[field.fieldId] = field.value ?? '';
+    const def = draftTemplate.find((f) => Number(f.fieldId) === Number(field.fieldId));
+    const raw = String(field.value ?? '');
+    // 关联资产字段存的是逗号分隔的资产 ID，下拉需要数组。
+    customValues[field.fieldId] = def && isRefField(def)
+      ? raw.split(',').filter(Boolean)
+      : raw;
   }
   if (form.mode !== 'manual' && !activePrefixes.value.length) form.mode = 'manual';
   pendingPhotos.value = identityPhotos.map((photo) => {
@@ -805,7 +842,6 @@ async function openDrawer() {
     }
     await meta.fetch();
     if (offline.online) {
-      await meta.fetchCodeTypes();
       floorPlans.value = await floorPlanApi.list().catch(() => []);
     }
     await loadPrefixes();
@@ -825,7 +861,6 @@ async function openDrawer() {
       detail.value = data;
       form.name = data.name;
       form.typeId = data.type.id;
-      form.codeTypeId = data.codeType?.id ?? null;
       form.statusId = data.status.id;
       form.departmentId = data.department?.id ?? null;
       form.areaId = data.area?.id ?? null;
@@ -835,18 +870,23 @@ async function openDrawer() {
       form.remark = data.remark || '';
       form.internalCode = data.internalCode;
       for (const key of Object.keys(customValues)) delete customValues[key];
-      for (const field of data.customFields || []) customValues[field.fieldId] = field.value ?? '';
+      for (const field of data.customFields || []) {
+        // 关联资产字段回显为 ID 数组（后端另有 value 为编号文本，仅用于展示）。
+        customValues[field.fieldId] = field.refIds
+          ? String(field.refIds).split(',').filter(Boolean)
+          : (field.value ?? '');
+      }
       photos.value = (data.photos || []).map((p) => ({ ...p }));
       form.prefixId = activePrefixes.value[0]?.id ?? null;
     } else {
       form.typeId = meta.activeAssetTypes[0]?.id ?? null;
-      form.codeTypeId = meta.activeCodeTypes[0]?.id ?? null;
       form.statusId = meta.activeStatuses[0]?.id ?? null;
       form.prefixId = activePrefixes.value[0]?.id ?? null;
       planEditorOpen.value = floorPlans.value.length > 0;
       if (!activePrefixes.value.length) form.mode = 'manual';
       createRequestId = newLocalId();
     }
+    await loadRefOptions();
   } catch (err) {
     ElMessage.error(err.message || '加载资产失败');
     emit('update:modelValue', false);
@@ -865,7 +905,6 @@ function resetForm() {
   form.internalCodeSuffix = '';
   form.name = '';
   form.typeId = null;
-  form.codeTypeId = null;
   planEditorOpen.value = false;
   planPlacing.value = false;
   planMarkerId.value = null;
@@ -896,13 +935,14 @@ function onSuffixInput(value) {
 
 function formSnapshot() {
   return JSON.stringify({
+    // 编辑已有资产时编号也可修改，快照里一并记录，关闭前提示未保存。
+    internalCodeCurrent: isEdit.value ? form.internalCode : undefined,
     mode: form.mode,
     prefixId: form.prefixId,
     internalCode: form.internalCode,
     internalCodeSuffix: form.internalCodeSuffix,
     name: form.name,
     typeId: form.typeId,
-    codeTypeId: form.codeTypeId,
     statusId: form.statusId,
     departmentId: form.departmentId,
     areaId: form.areaId,
@@ -998,10 +1038,12 @@ function validateCustomFields() {
 }
 
 function buildCustomFields() {
-  return templateFields.value.map((field) => ({
-    fieldId: field.fieldId,
-    value: String(customValues[field.fieldId] ?? '').trim(),
-  }));
+  return templateFields.value.map((field) => {
+    const raw = customValues[field.fieldId];
+    // 关联资产字段的下拉是数组，提交时拼成逗号分隔的资产 ID。
+    const value = Array.isArray(raw) ? raw.join(',') : String(raw ?? '').trim();
+    return { fieldId: field.fieldId, value };
+  });
 }
 
 function buildCreatePayload() {
@@ -1012,7 +1054,6 @@ function buildCreatePayload() {
     internalCodeSuffix: form.mode === 'suffix' ? form.internalCodeSuffix : undefined,
     name: form.name,
     typeId: form.typeId,
-    codeTypeId: form.codeTypeId,
     statusId: form.statusId,
     departmentId: form.departmentId ?? null,
     areaId: form.areaId ?? null,
@@ -1036,10 +1077,6 @@ async function validateBeforeSave() {
   }
   if (form.mode !== 'manual' && !isEdit.value && !activePrefixes.value.length) {
     ElMessage.warning('尚未配置可用的编号前缀，请先到基础配置新增');
-    return false;
-  }
-  if (!isEdit.value && !codeTypeOptions.value.length) {
-    ElMessage.warning('尚未配置可用的编号类型，请先到“基础配置 → 编号类型”新增');
     return false;
   }
   if (!validateCustomFields()) return false;
@@ -1091,6 +1128,10 @@ async function handleSave() {
   try {
     if (isEdit.value) {
       const updated = await assetApi.update(props.assetId, {
+        // 内部编号允许修改：只有与原编号不同时才提交，避免把未改动也算作变更。
+        internalCode: form.internalCode && form.internalCode !== detail.value?.internalCode
+          ? form.internalCode
+          : undefined,
         name: form.name,
         typeId: form.typeId,
         statusId: form.statusId,

@@ -72,7 +72,6 @@ async function createAsset(token, payload = {}) {
       prefixId: await firstPrefixId(),
       name: `测试资产-${Math.random().toString(36).slice(2, 8)}`,
       typeId: 1,
-      codeTypeId: 1,
       statusId: 1,
       ...payload,
     },
@@ -106,7 +105,7 @@ describe('可扩展编号前缀', () => {
       token,
       payload: {
         mode: 'suffix', prefixId, internalCodeSuffix: '44',
-        name: '后缀编号资产', typeId: 1, codeTypeId: 1, statusId: 1,
+        name: '后缀编号资产', typeId: 1, statusId: 1,
       },
     });
     expect(bySuffix.status).toBe(201);
@@ -115,14 +114,16 @@ describe('可扩展编号前缀', () => {
     const autoNext = await createAsset(token, { name: '自动编号衔接', prefixId });
     expect(autoNext.internalCode).toBe('BG-DN-0045');
 
+    // 内部编号允许重复：与自动生成的后缀编号相同也能保存
     const duplicate = await call('POST', '/api/admin/assets', {
       token,
       payload: {
         mode: 'manual', internalCode: 'bg-dn-0044',
-        name: '重复编号', typeId: 1, codeTypeId: 1, statusId: 1,
+        name: '重复编号', typeId: 1, statusId: 1,
       },
     });
-    expect(duplicate.status).toBe(409);
+    expect(duplicate.status).toBe(201);
+    expect(duplicate.body.data.internalCode).toBe('BG-DN-0044');
 
     const deletePrefix = await call('DELETE', `/api/admin/prefixes/${prefixId}`, { token });
     expect(deletePrefix.status).toBe(409);
@@ -605,53 +606,176 @@ describe('平面图与位置标注', () => {
   });
 });
 
-describe('编号前缀纠正（把电脑编号字母前缀改为 BG）', () => {
-  it('只改前缀字母：区域内编号自动纠正，已被使用的编号类型不能改名', async () => {
-    const { renameCodeInName } = await import('../src/services/dictionaryService.js');
-    expect(renameCodeInName('四楼1期BG-DN-0015（11）室', 'BG', 'BG')).toBe('四楼1期BG-DN-0015（11）室');
-    expect(renameCodeInName('电脑编号AH-BJB-0011', 'AH', 'BG')).toBe('电脑编号BG-BJB-0011');
-    expect(renameCodeInName('WH-AH-DN-0001', 'AH', 'BG')).toBe('WH-BG-DN-0001');
-    expect(renameCodeInName('会议室', 'AH', 'BG')).toBe('会议室');
 
+describe('扩展字段关联资产（仪器电脑 ↔ C类仪器）', () => {
+  async function prepare(token) {
+    // C类仪器 类型 + 两台仪器；仪器电脑 类型 + 模板里的“仪器编号”字段
+    const instrumentType = (await call('POST', '/api/admin/asset-types', { token, payload: { name: 'C类仪器' } })).body.data.id;
+    const computerType = (await call('POST', '/api/admin/asset-types', { token, payload: { name: '仪器电脑' } })).body.data.id;
+    const in1 = await createAsset(token, { name: '液相色谱仪', typeId: instrumentType, mode: 'manual', internalCode: 'IN-21-15-266' });
+    const in2 = await createAsset(token, { name: '质谱仪', typeId: instrumentType, mode: 'manual', internalCode: 'IN-21-15-267' });
+    const field = await call('POST', '/api/admin/fields', {
+      token,
+      payload: {
+        key: 'instrument_code', label: '仪器编号', dataType: 'text',
+        refAssetTypeId: instrumentType, refFieldKey: 'internal_code',
+      },
+    });
+    expect(field.status).toBe(201);
+    const fieldId = field.body.data.id;
+    expect(field.body.data.refAssetTypeId).toBe(instrumentType);
+    expect(field.body.data.refFieldKey).toBe('internal_code');
+    const tpl = await call('PUT', `/api/admin/types/${computerType}/fields`, {
+      token, payload: { fields: [{ fieldId, required: true }] },
+    });
+    expect(tpl.status).toBe(200);
+    return { instrumentType, computerType, in1, in2, fieldId };
+  }
+
+  it('录入时从下拉选仪器，存 ID 展示编号；仪器改编号后自动跟随', async () => {
     const { token } = await login('operator', 'Operator@123456');
-    await createAsset(token, { mode: 'auto', prefixId: await firstPrefixId(), name: '占用电脑编号类型', codeTypeId: 1 });
-    // 先用错误字母 AH-BJB- 建前缀，并把区域名写成 AH-BJB-0011
-    const pf = await call('POST', '/api/admin/prefixes', { token, payload: { prefix: 'AH-BJB-', name: '病理科电脑', nextSeq: 12 } });
-    expect(pf.status).toBe(201);
-    const area = await call('POST', '/api/admin/areas', { token, payload: { name: '一楼功能实验室AH-BJB-0011' } });
-    const other = await call('POST', '/api/admin/code-types', { token, payload: { name: '临时编号' } });
-    const migrated = await call('POST', `/api/admin/code-types/${other.body.data.id}/rename-prefix`, {
-      token, payload: { name: '临时编号BG', from: 'AH', to: 'BG' },
-    });
-    expect(migrated.status).toBe(200);
-    expect(migrated.body.data.renamedPrefixes).toBe(1);
-    expect((await ctx.db('prefixes').where({ id: pf.body.data.id }).first()).prefix).toBe('BG-BJB-');
-    expect((await ctx.db('areas').where({ id: area.body.data.id }).first()).name).toBe('一楼功能实验室BG-BJB-0011');
-    expect((await ctx.db('areas').where({ id: area.body.data.id }).first()).name).toBe('一楼功能实验室BG-BJB-0011');
+    const { computerType, in1, fieldId } = await prepare(token);
 
-    // 编号类型被资产引用后不能直接改名（避免影响历史编号）
-    const used = await call('POST', '/api/admin/code-types/1/rename-prefix', {
-      token, payload: { name: '电脑编号BG', from: 'BG', to: 'BG' },
+    // 下拉候选只包含目标类型下的在用资产
+    const options = await call('GET', `/api/admin/fields/${fieldId}/ref-options`, { token });
+    expect(options.status).toBe(200);
+    expect(options.body.data.items.map((i) => i.code).sort()).toEqual(['IN-21-15-266', 'IN-21-15-267']);
+
+    const created = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'auto', prefixId: await firstPrefixId(), name: '带仪器的电脑',
+        typeId: computerType, statusId: 1,
+        customFields: [{ fieldId, value: String(in1.id) }],
+      },
     });
-    expect(used.status).toBe(409);
-    expect(used.body.error.code).toBe('CODE_TYPE_IN_USE');
+    expect(created.status).toBe(201);
+    const field = created.body.data.customFields.find((f) => f.fieldId === fieldId);
+    expect(field.value).toBe('IN-21-15-266');
+    expect(field.refIds).toBe(String(in1.id));
+
+    // 仪器改编号：电脑上的“仪器编号”自动变成新编号，无需再维护
+    await call('PATCH', `/api/admin/assets/${in1.id}`, { token, payload: { internalCode: 'IN-21-15-999' } });
+    const detail = await call('GET', `/api/public/assets/${created.body.data.id}`);
+    expect(detail.body.data.customFields.find((f) => f.fieldId === fieldId).value).toBe('IN-21-15-999');
   });
 
-  it('编号类型改名后可纠正前缀字母：BG 前缀整族迁移，区域内编号同步', async () => {
+  it('拒绝非目标类型的资产；删除被引用仪器后自动清空关联', async () => {
     const { token } = await login('operator', 'Operator@123456');
-    const pf = await call('POST', '/api/admin/prefixes', { token, payload: { prefix: 'AH-BJB-', name: '病理科电脑', nextSeq: 12 } });
-    const area = await call('POST', '/api/admin/areas', { token, payload: { name: '一楼功能实验室AH-BJB-0011' } });
-    const type = await call('POST', '/api/admin/code-types', { token, payload: { name: '临时编号' } });
-    const migrated = await call('POST', `/api/admin/code-types/${type.body.data.id}/rename-prefix`, {
-      token, payload: { name: '临时编号BG', from: 'AH', to: 'BG' },
+    const { computerType, in1, fieldId } = await prepare(token);
+
+    const other = await createAsset(token, { name: '主机甲' }); // 资产类型“主机”
+    const wrong = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'auto', prefixId: await firstPrefixId(), name: '错选类型',
+        typeId: computerType, statusId: 1,
+        customFields: [{ fieldId, value: String(other.id) }],
+      },
     });
-    expect(migrated.status).toBe(200);
-    expect(migrated.body.data.renamedPrefixes).toBe(1);
-    expect((await ctx.db('prefixes').where({ id: pf.body.data.id }).first()).prefix).toBe('BG-BJB-');
-    expect((await ctx.db('areas').where({ id: area.body.data.id }).first()).name).toBe('一楼功能实验室BG-BJB-0011');
-    const missing = await call('POST', `/api/admin/code-types/${type.body.data.id}/rename-prefix`, {
-      token, payload: { name: '临时编号XX', from: 'AH', to: 'XX' },
+    expect(wrong.status).toBe(400);
+
+    const created = await call('POST', '/api/admin/assets', {
+      token,
+      payload: {
+        mode: 'auto', prefixId: await firstPrefixId(), name: '待清理的电脑',
+        typeId: computerType, statusId: 1,
+        customFields: [{ fieldId, value: String(in1.id) }],
+      },
     });
-    expect(missing.status).toBe(400);
+    expect(created.status).toBe(201);
+    await call('DELETE', `/api/admin/assets/${in1.id}`, { token });
+    const detail = await call('GET', `/api/public/assets/${created.body.data.id}`);
+    expect(detail.body.data.customFields.find((f) => f.fieldId === fieldId).value).toBeNull();
+  });
+
+  it('Excel 导入可直接填仪器编号，自动换算成关联资产', async () => {
+    const session = await login('operator', 'Operator@123456');
+    const { token } = session;
+    const { computerType } = await prepare(token);
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('资产导入');
+    sheet.addRow(['资产名称', '资产类型', '资产状态', '仪器编号']);
+    sheet.addRow(['导入的仪器电脑', '仪器电脑', '使用中', 'IN-21-15-267']);
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const result = await importAssets(
+      ctx.db,
+      { id: session.user.id, displayName: session.user.displayName },
+      buffer,
+      { prefixId: await firstPrefixId() },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(1);
+    const list = await call('GET', `/api/public/assets?keyword=${encodeURIComponent('导入的仪器电脑')}`);
+    const asset = list.body.data.items[0];
+    expect(asset.type.id).toBe(computerType);
+    expect(asset.customFields[0].value).toBe('IN-21-15-267');
+  });
+});
+
+describe('编号重复时的关联导入', () => {
+  async function prepareDuplicate(token) {
+    const instrumentType = (await call('POST', '/api/admin/asset-types', { token, payload: { name: '重复号仪器' } })).body.data.id;
+    const computerType = (await call('POST', '/api/admin/asset-types', { token, payload: { name: '重复号电脑' } })).body.data.id;
+    // 两台仪器用了同一个历史编号（旧账中的同号情况）
+    const a = await createAsset(token, { name: '一号光谱仪', typeId: instrumentType, mode: 'manual', internalCode: 'DUP-001' });
+    const b = await createAsset(token, { name: '二号光谱仪', typeId: instrumentType, mode: 'manual', internalCode: 'DUP-001' });
+    const field = await call('POST', '/api/admin/fields', {
+      token,
+      payload: { key: 'dup_instrument', label: '重复号关联仪器', dataType: 'text', refAssetTypeId: instrumentType, refFieldKey: 'internal_code' },
+    });
+    await call('PUT', `/api/admin/types/${computerType}/fields`, {
+      token, payload: { fields: [{ fieldId: field.body.data.id }] },
+    });
+    return { instrumentType, computerType, first: a, second: b };
+  }
+
+  function workbookWith(code) {
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet('资产导入');
+    sheet.addRow(['资产名称', '资产类型', '资产状态', '重复号关联仪器']);
+    sheet.addRow(['关联电脑', '重复号电脑', '使用中', code]);
+    return wb;
+  }
+
+  it('同号多台时提示可选序号；用“编号#2”可精确指定', async () => {
+    const session = await login('operator', 'Operator@123456');
+    const { token } = session;
+    const { second } = await prepareDuplicate(token);
+    const prefixId = await firstPrefixId();
+    const actor = { id: session.user.id, displayName: session.user.displayName };
+
+    // 只写编号：无法判断是哪一台，报错并列出候选
+    const ambiguous = await importAssets(ctx.db, actor, Buffer.from(await workbookWith('DUP-001').xlsx.writeBuffer()), { prefixId });
+    expect(ambiguous.success).toBe(0);
+    expect(ambiguous.errors[0].message).toContain('对应 2 台资产');
+    expect(ambiguous.errors[0].message).toContain('#1 一号光谱仪');
+    expect(ambiguous.errors[0].message).toContain('#2 二号光谱仪');
+
+    // 写“编号#2”精确指定第二台
+    const picked = await importAssets(ctx.db, actor, Buffer.from(await workbookWith('DUP-001#2').xlsx.writeBuffer()), { prefixId });
+    expect(picked.errors).toEqual([]);
+    expect(picked.success).toBe(1);
+    const list = await call('GET', `/api/public/assets?keyword=${encodeURIComponent('关联电脑')}`);
+    const listed = list.body.data.items[0];
+    expect(listed.customFields[0].value).toBe('DUP-001');
+    // 内部唯一标识是资产 ID，编号重复也不会指错；详情接口额外返回原始 ID 供表单回显。
+    const detail = await call('GET', `/api/public/assets/${listed.id}`);
+    expect(detail.body.data.customFields[0].refIds).toBe(String(second.id));
+    expect(detail.body.data.customFields[0].value).toBe('DUP-001');
+  });
+
+  it('序号越界时给出范围内提示', async () => {
+    const session = await login('operator', 'Operator@123456');
+    const { token } = session;
+    await prepareDuplicate(token);
+    const result = await importAssets(
+      ctx.db,
+      { id: session.user.id, displayName: session.user.displayName },
+      Buffer.from(await workbookWith('DUP-001#9').xlsx.writeBuffer()),
+      { prefixId: await firstPrefixId() },
+    );
+    expect(result.success).toBe(0);
+    expect(result.errors[0].message).toContain('#1~#2');
   });
 });

@@ -27,6 +27,13 @@ jobs:
             context: ./frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 版本号按“该年份内的提交数”计算，需要完整历史。
+          fetch-depth: 0
+
+      - name: Resolve app version
+        id: version
+        run: node scripts/version.mjs --github
 
       - name: Resolve image name
         id: image
@@ -64,6 +71,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            APP_VERSION=${{ github.ref_name }}-${{ github.sha }}
+            APP_VERSION=${{ steps.version.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

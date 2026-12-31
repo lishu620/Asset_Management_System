@@ -4,16 +4,16 @@ import {
 } from '../lib/utils.js';
 import { isDuplicateError } from '../db/index.js';
 import {
-  assertAssetType, assertCodeType, assertRefExists, assertStatusUsable, getTypeTemplate,
+  assertAssetType, assertRefExists, assertStatusUsable, getTypeTemplate,
 } from './dictionaryService.js';
 import { writeLog } from './logService.js';
 import { attachPlanMarkers } from './floorPlanService.js';
+import { clearReferencesTo, expandRefValues, isRefField, resolveRefValue } from './refFieldService.js';
 
 const SORT_COLUMNS = new Set(['internal_code', 'name', 'finance_code', 'created_at', 'updated_at']);
 
 const assetJoins = (db) => db('assets as a')
   .leftJoin('asset_types as t', 'a.asset_type_id', 't.id')
-  .leftJoin('code_types as ct', 'a.code_type_id', 'ct.id')
   .leftJoin('statuses as s', 'a.status_id', 's.id')
   .leftJoin('departments as d', 'a.department_id', 'd.id')
   .leftJoin('areas as ar', 'a.area_id', 'ar.id')
@@ -23,10 +23,9 @@ const assetJoins = (db) => db('assets as a')
 
 const assetSelect = [
   'a.id', 'a.internal_code', 'a.finance_code', 'a.name', 'a.model', 'a.remark',
-  'a.asset_type_id', 'a.code_type_id', 'a.status_id', 'a.department_id', 'a.area_id', 'a.location_id',
+  'a.asset_type_id', 'a.status_id', 'a.department_id', 'a.area_id', 'a.location_id',
   'a.created_at', 'a.updated_at', 'a.deleted_at',
   't.name as type_name', 't.code as type_code',
-  'ct.name as code_type_name',
   's.name as status_name', 's.color as status_color', 's.is_active as status_is_active',
   'd.name as department_name', 'ar.name as area_name', 'l.name as location_name',
   'l.door_no as location_door_no',
@@ -65,7 +64,6 @@ export async function applyAssetFilters(query, db, filters = {}) {
   }
   if (filters.statusIds?.length) query.whereIn('a.status_id', filters.statusIds);
   if (filters.typeIds?.length) query.whereIn('a.asset_type_id', filters.typeIds);
-  if (filters.codeTypeIds?.length) query.whereIn('a.code_type_id', filters.codeTypeIds);
   if (filters.financeCode) query.where('a.finance_code', filters.financeCode);
   if (filters.groupId) query.where('m.group_id', filters.groupId);
   if (filters.departmentId) {
@@ -94,7 +92,6 @@ function mapAssetRow(row, customFields = [], coverAttachmentId = null) {
     model: row.model,
     remark: row.remark,
     type: { id: Number(row.asset_type_id), name: row.type_name, code: row.type_code },
-    codeType: row.code_type_id == null ? null : { id: Number(row.code_type_id), name: row.code_type_name },
     status: {
       id: Number(row.status_id),
       name: row.status_name,
@@ -124,17 +121,50 @@ async function loadCustomFieldsForAssets(db, assetIds) {
   const rows = await db('asset_field_values as v')
     .join('field_definitions as f', 'v.field_definition_id', 'f.id')
     .whereIn('v.asset_id', assetIds)
-    .select('v.asset_id', 'v.value_text', 'f.id as field_id', 'f.field_key', 'f.label', 'f.data_type');
+    .select(
+      'v.asset_id', 'v.value_text', 'f.id as field_id', 'f.field_key', 'f.label', 'f.data_type',
+      'f.ref_asset_type_id', 'f.ref_field_key',
+    );
+  const fieldRows = [];
+  const byAsset = new Map();
   for (const row of rows) {
     const key = Number(row.asset_id);
-    if (!map.has(key)) map.set(key, []);
-    map.get(key).push({
+    if (!byAsset.has(key)) byAsset.set(key, []);
+    byAsset.get(key).push(row);
+    if (!fieldRows.some((f) => Number(f.id) === Number(row.field_id))) {
+      fieldRows.push({
+        id: Number(row.field_id),
+        label: row.label,
+        ref_asset_type_id: row.ref_asset_type_id,
+        ref_field_key: row.ref_field_key,
+      });
+    }
+  }
+  // 关联字段存的是被引用资产 ID，列表里要展示成编号文本。
+  const refFields = fieldRows.filter(isRefField);
+  const displayByField = new Map();
+  if (refFields.length) {
+    const entries = rows
+      .filter((row) => refFields.some((f) => Number(f.id) === Number(row.field_id)))
+      .map((row) => ({ assetId: Number(row.asset_id), fieldId: Number(row.field_id), value: row.value_text }));
+    // 同一字段在不同资产上的值不同：按“资产:字段”一次性展开。
+    const perField = new Map(refFields.map((f) => [Number(f.id), []]));
+    for (const entry of entries) perField.get(entry.fieldId)?.push(entry);
+    for (const field of refFields) {
+      const expanded = await expandRefValues(db, [field], perField.get(Number(field.id)));
+      for (const [composite, text] of expanded) displayByField.set(composite, text);
+    }
+  }
+  for (const [assetId, list] of byAsset) {
+    map.set(assetId, list.map((row) => ({
       fieldId: Number(row.field_id),
       key: row.field_key,
       label: row.label,
       dataType: row.data_type,
-      value: row.value_text,
-    });
+      value: displayByField.has(`${assetId}:${row.field_id}`)
+        ? displayByField.get(`${assetId}:${row.field_id}`)
+        : row.value_text,
+    })));
   }
   return map;
 }
@@ -159,7 +189,6 @@ export async function listAssets(db, rawQuery) {
     keyword: trimOrNull(rawQuery.keyword),
     statusIds: rawQuery.statusIds,
     typeIds: rawQuery.typeIds,
-    codeTypeIds: rawQuery.codeTypeIds,
     departmentId: rawQuery.departmentId,
     areaId: rawQuery.areaId,
     locationId: rawQuery.locationId,
@@ -258,6 +287,13 @@ export async function getAssetDetail(db, id, { includeDeleted = false } = {}) {
     row.group_id ? loadGroupInfo(db, row.group_id) : null,
   ]);
   const valueMap = new Map(valueRows.map((v) => [Number(v.field_definition_id), v.value_text]));
+  // 关联字段存被引用资产 ID，详情里换算成编号文本展示。
+  const refFields = template.filter(isRefField);
+  const displayMap = refFields.length
+    ? await expandRefValues(db, refFields, refFields.map((field) => ({
+      assetId: Number(id), fieldId: Number(field.id), value: valueMap.get(Number(field.id)),
+    })))
+    : new Map();
   const asset = mapAssetRow(row, [], photos.length ? Number(photos[0].id) : null);
   await attachPlanMarkers(db, [asset]);
   return {
@@ -270,7 +306,11 @@ export async function getAssetDetail(db, id, { includeDeleted = false } = {}) {
       options: field.options,
       required: Boolean(field.required),
       showInList: Boolean(field.showInList),
-      value: valueMap.get(Number(field.id)) ?? null,
+      refAssetTypeId: field.refAssetTypeId ?? null,
+      refFieldKey: field.refFieldKey ?? null,
+      // 关联字段额外返回原始 ID，编辑表单用它回显已选项。
+      refIds: isRefField(field) ? String(valueMap.get(Number(field.id)) || '') : undefined,
+      value: displayMap.get(`${id}:${field.id}`) ?? (isRefField(field) ? null : (valueMap.get(Number(field.id)) ?? null)),
     })),
     photos: photos.map((p) => ({
       id: Number(p.id),
@@ -337,7 +377,14 @@ async function prepareFieldValues(db, typeId, providedMap, existingMap) {
     const has = providedMap ? providedMap.has(Number(field.id)) : false;
     const oldValue = existingMap.get(Number(field.id)) ?? null;
     const raw = has ? providedMap.get(Number(field.id)) : oldValue;
-    const value = validateFieldValue(field, raw);
+    let value;
+    if (isRefField(field)) {
+      // 关联字段：提交的是被引用资产 ID（逗号分隔），校验目标类型后存原样的 ID 集合。
+      const resolved = await resolveRefValue(db, field, raw);
+      value = resolved.value;
+    } else {
+      value = validateFieldValue(field, raw);
+    }
     if (!value && field.required) throw badRequest(`扩展字段“${field.label}”为必填项`);
     entries.push({ field, value, oldValue: oldValue || null, provided: has });
   }
@@ -424,11 +471,7 @@ export async function generateSuffixCode(trx, prefixId, suffix) {
   if (!(prefix.is_active === true || prefix.is_active === 1)) throw badRequest('该编号前缀已停用');
   const padded = rawSuffix.padStart(Number(prefix.pad_width), '0');
   const code = `${prefix.prefix}${padded}`;
-  const dup = await trx('assets')
-    .where({ internal_code: code })
-    .whereNull('deleted_at')
-    .first('id');
-  if (dup) throw conflict(`内部编号 ${code} 已被在用资产占用，请更换`, 'INTERNAL_CODE_EXISTS');
+  // 内部编号允许重复（旧账存在同号资产），因此只把流水号推进到位，不因重号拒绝。
   const numeric = Number(rawSuffix);
   if (Number.isFinite(numeric) && numeric >= Number(prefix.next_seq)) {
     await trx('prefixes').where({ id: pid }).update({ next_seq: numeric + 1, updated_at: dbDate() });
@@ -464,22 +507,6 @@ export async function createAsset(db, actor, input) {
     if (existing) return getAssetDetail(db, Number(existing.id), { includeDeleted: true });
   }
 
-  // 手工填写内部编号时先在事务外做一次未提交的唯一性预检：
-  // 这样“编号已占用”会返回 409 与明确原因，而不是落入重复约束的通用 409 或事务内的静默重放。
-  if (input.mode === 'manual') {
-    const previewCode = normalizeInternalCode(input.internalCode);
-    if (isValidInternalCode(previewCode)) {
-      const codeType = await assertCodeType(db, Number(input.codeTypeId), { requireActive: true });
-      const dup = await db('assets')
-        .where({ internal_code: previewCode, code_type_id: codeType.id })
-        .whereNull('deleted_at')
-        .first('id');
-      if (dup) {
-        throw conflict(`${codeType.name} ${previewCode} 已被在用资产占用，请更换`, 'INTERNAL_CODE_EXISTS');
-      }
-    }
-  }
-
   let assetId;
   try {
     assetId = await db.transaction(async (trx) => {
@@ -490,7 +517,6 @@ export async function createAsset(db, actor, input) {
         if (existing) return Number(existing.id);
       }
       const type = await assertAssetType(trx, Number(input.typeId), { requireActive: true });
-      const codeType = await assertCodeType(trx, Number(input.codeTypeId), { requireActive: true });
       const status = await assertStatusUsable(trx, Number(input.statusId));
       const department = await resolveRefRow(trx, 'departments', input.departmentId ?? null, null, null, '部门');
       const area = await resolveRefRow(trx, 'areas', input.areaId ?? null, null, null, '区域');
@@ -502,16 +528,9 @@ export async function createAsset(db, actor, input) {
       let code;
       if (input.mode === 'manual') {
         code = normalizeInternalCode(input.internalCode);
+        // 内部编号不再强制唯一：旧账中存在同号记录，允许重复录入。
         if (!isValidInternalCode(code)) {
           throw badRequest(INTERNAL_CODE_RULE_MESSAGE);
-        }
-        // 内部编号在编号类型内唯一：不同编号类型可以复用同一串（如电脑编号与仪器编号）。
-        const dup = await trx('assets')
-          .where({ internal_code: code, code_type_id: codeType.id })
-          .whereNull('deleted_at')
-          .first('id');
-        if (dup) {
-          throw conflict(`${codeType.name} ${code} 已被在用资产占用，请更换`, 'INTERNAL_CODE_EXISTS');
         }
       } else if (input.mode === 'suffix') {
         code = await generateSuffixCode(trx, input.prefixId, input.internalCodeSuffix);
@@ -521,7 +540,6 @@ export async function createAsset(db, actor, input) {
 
       const [insertedId] = await trx('assets').insert({
         internal_code: code,
-        code_type_id: codeType.id,
         client_request_id: clientRequestId,
         finance_code: normalizeFinance(input.financeCode),
         name: String(input.name).trim(),
@@ -557,7 +575,6 @@ export async function createAsset(db, actor, input) {
         action: 'CREATE',
         changes: {
           internalCode: code,
-          codeType: codeType.name,
           name: String(input.name).trim(),
           type: type.name,
           status: status.name,
@@ -620,6 +637,13 @@ export async function updateAsset(db, actor, id, input) {
     const model = input.model !== undefined ? trimOrNull(input.model) : current.model;
     const remark = input.remark !== undefined ? trimOrNull(input.remark) : current.remark;
 
+    // 内部编号允许修改（历史账目存在编号变更）：沿用同一套字符规则并统一大写。
+    let internalCode = current.internal_code;
+    if (input.internalCode !== undefined) {
+      internalCode = normalizeInternalCode(input.internalCode);
+      if (!isValidInternalCode(internalCode)) throw badRequest(INTERNAL_CODE_RULE_MESSAGE);
+    }
+
     const existingRows = await trx('asset_field_values').where({ asset_id: id });
     const existingMap = new Map(existingRows.map((r) => [Number(r.field_definition_id), r.value_text]));
     const providedMap = normalizeCustomFieldInput(input.customFields);
@@ -631,6 +655,7 @@ export async function updateAsset(db, actor, id, input) {
         changes.push({ field, label, before: before ?? null, after: after ?? null });
       }
     };
+    addChange('internalCode', '内部编号', current.internal_code, internalCode);
     addChange('name', '资产名称', current.name, name);
     addChange('financeCode', '财务编号', current.finance_code, financeCode);
     addChange('model', '型号', current.model, model);
@@ -641,6 +666,7 @@ export async function updateAsset(db, actor, id, input) {
     addChange('location', '位置', current.location_name, location.name);
 
     await trx('assets').where({ id }).update({
+      internal_code: internalCode,
       name,
       finance_code: financeCode,
       asset_type_id: typeId,
@@ -800,6 +826,8 @@ export async function deleteAsset(db, actor, id) {
       updated_by: actor.id,
       updated_at: dbDate(),
     });
+    // 其它资产的“关联资产”扩展字段若指向这台资产，一并清空，避免留下悬空引用。
+    await clearReferencesTo(trx, id);
     if (membership) {
       await trx('asset_group_members').where({ asset_id: id }).delete();
       if (Number(membership.primary_asset_id) === Number(id)) {
@@ -852,7 +880,7 @@ export async function listFinanceGroups(db, rawQuery) {
       .whereNull('a.deleted_at')
       .select(
         'a.id', 'a.internal_code', 'a.name', 'a.finance_code', 'a.model',
-        't.name as type_name', 'ct.name as code_type_name',
+        't.name as type_name',
         's.name as status_name', 's.color as status_color',
         'd.name as department_name',
       )
@@ -862,7 +890,6 @@ export async function listFinanceGroups(db, rawQuery) {
       map.get(row.finance_code).push({
         id: Number(row.id),
         internalCode: row.internal_code,
-        codeType: row.code_type_name,
         name: row.name,
         model: row.model,
         type: row.type_name,
@@ -887,7 +914,7 @@ export async function listFinanceGroups(db, rawQuery) {
 export async function listAssetsForExport(db, filters = {}) {
   const { q } = await applyAssetFilters(assetJoins(db), db, filters);
   return q.select(assetSelect)
-    .orderBy([{ column: 'a.code_type_id', order: 'asc' }, { column: 'a.internal_code', order: 'asc' }])
+    .orderBy([{ column: 'a.internal_code', order: 'asc' }, { column: 'a.id', order: 'asc' }])
     .limit(20000);
 }
 

@@ -22,7 +22,7 @@ export const assetApi = {
   exportFile: (params) => downloadFile('/admin/assets/export', params, '资产台账.xlsx'),
   exportInstitution: (params = {}) => downloadFile('/admin/assets/export', { ...params, format: 'institution-2026' }, '机构台账.xlsx'),
   importTemplate: () => downloadFile('/admin/assets/import-template', {}, '资产导入模板.xlsx'),
-  importFile: async (file, { prefixId, codeTypeId } = {}) => {
+  importFile: async (file, { prefixId } = {}) => {
     const form = new FormData();
     form.append('file', file);
     return api.post('/admin/assets/import', form, {
@@ -76,10 +76,6 @@ export const groupApi = {
 };
 
 export const dictApi = {
-  codeTypes: () => api.get('/admin/code-types'),
-  createCodeType: (payload) => api.post('/admin/code-types', payload),
-  updateCodeType: (id, payload) => api.patch(`/admin/code-types/${id}`, payload),
-  deleteCodeType: (id) => api.delete(`/admin/code-types/${id}`),
   assetTypes: () => api.get('/admin/asset-types'),
   createAssetType: (payload) => api.post('/admin/asset-types', payload),
   updateAssetType: (id, payload) => api.patch(`/admin/asset-types/${id}`, payload),
@@ -109,6 +105,8 @@ export const dictApi = {
   deleteField: (id) => api.delete(`/admin/fields/${id}`),
   typeFields: (typeId) => api.get(`/admin/types/${typeId}/fields`),
   saveTypeFields: (typeId, fields) => api.put(`/admin/types/${typeId}/fields`, { fields }),
+  // 关联资产字段的可选项：目标资产类型下的在用资产及其编号
+  refOptions: (fieldId, params = {}) => api.get(`/admin/fields/${fieldId}/ref-options`, { params }),
 };
 
 export const userApi = {

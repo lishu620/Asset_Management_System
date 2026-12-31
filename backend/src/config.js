@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const bool = (v, fallback = false) => {
@@ -10,6 +11,16 @@ const int = (v, fallback) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
+// 未注入 APP_VERSION 时（本地直接 node src/server.js）退回仓库 VERSION 大版本，
+// 避免 /api/health 显示空版本；正式部署始终由构建参数覆盖。
+function fallbackVersion() {
+  try {
+    const major = fs.readFileSync(path.resolve(process.cwd(), 'VERSION'), 'utf8').trim();
+    if (/^\d+$/.test(major)) return `${new Date().getFullYear()}-v${major}`;
+  } catch { /* 忽略：没有 VERSION 文件 */ }
+  return '';
+}
+
 export function loadConfig(overrides = {}) {
   const env = process.env;
   const isProd = (env.NODE_ENV || 'development') === 'production';
@@ -20,7 +31,7 @@ export function loadConfig(overrides = {}) {
     port: int(env.PORT, 3000),
     logLevel: env.LOG_LEVEL || (isProd ? 'info' : 'debug'),
     // 由 Docker 构建注入（APP_VERSION 构建参数），用于确认服务器实际运行的镜像版本。
-    buildVersion: env.APP_VERSION || '',
+    buildVersion: env.APP_VERSION || fallbackVersion(),
 
     dbClient: env.DB_CLIENT || 'mysql',
     dbHost: env.DB_HOST || '127.0.0.1',

@@ -1,11 +1,53 @@
 import ExcelJS from 'exceljs';
 import { badRequest, normalizeInternalCode, trimOrNull } from '../lib/utils.js';
-import { assertCodeType, getTypeTemplate, listCodeTypes } from './dictionaryService.js';
+import { getTypeTemplate } from './dictionaryService.js';
 import { createAsset, listAssetsForExport } from './assetService.js';
+import { expandRefValues, isRefField } from './refFieldService.js';
 
-const BASE_HEADERS = ['编号类型', '内部编号', '资产名称', '资产类型', '资产状态', '部门', '区域', '位置', '型号', '财务编号', '备注'];
+// Excel 里关联资产字段填的是目标资产编号：按配置的来源字段换算成资产 ID。
+// 编号允许重复：同一编号对应多台时，可写成“编号#2”指定第 2 台（按资产 ID 升序），
+// 系统的唯一标识始终是资产内部 ID，编号只用于人工识别。
+async function resolveRefCodeValue(db, field, rawText, rowNumber) {
+  const conf = { typeId: Number(field.ref_asset_type_id ?? field.refAssetTypeId), key: String(field.ref_field_key ?? field.refFieldKey ?? 'internal_code') };
+  const matched = /^(.*?)#(\d+)$/.exec(String(rawText).trim());
+  const codeText = matched ? matched[1].trim() : String(rawText).trim();
+  const pickIndex = matched ? Number(matched[2]) : null;
+
+  let query = db('assets as a')
+    .whereNull('a.deleted_at')
+    .where('a.asset_type_id', conf.typeId);
+  if (conf.key === 'finance_code') query = query.where('a.finance_code', codeText);
+  else if (conf.key === 'internal_code') query = query.where('a.internal_code', codeText);
+  else {
+    // 扩展字段：ref_field_key 是字段标识，先换成 field_definition_id。
+    const def = await db('field_definitions').where({ field_key: conf.key }).first();
+    if (!def) throw badRequest(`第 ${rowNumber} 行：“${field.label}”关联的扩展字段不存在`);
+    query = query
+      .join('asset_field_values as v', 'v.asset_id', 'a.id')
+      .where('v.field_definition_id', Number(def.id))
+      .where('v.value_text', codeText);
+  }
+  const rows = await query.select('a.id', 'a.name').orderBy('a.id');
+  if (!rows.length) {
+    throw badRequest(`第 ${rowNumber} 行：“${field.label}”填写的编号“${codeText}”找不到对应资产，请先在系统中录入该资产`);
+  }
+  if (pickIndex !== null) {
+    if (pickIndex < 1 || pickIndex > rows.length) {
+      throw badRequest(`第 ${rowNumber} 行：“${field.label}”编号“${codeText}”共有 ${rows.length} 台，请把 #${pickIndex} 改成 #1~#${rows.length} 之间的序号`);
+    }
+    return String(rows[pickIndex - 1].id);
+  }
+  if (rows.length > 1) {
+    // 编号重复时给出每条候选及对应序号，方便直接填“编号#序号”。
+    const list = rows.map((r, i) => `#${i + 1} ${r.name}`).join('；');
+    throw badRequest(`第 ${rowNumber} 行：“${field.label}”编号“${codeText}”对应 ${rows.length} 台资产（${list}），请写成“${codeText}#序号”指定其中一台`);
+  }
+  return String(rows[0].id);
+}
+
+const BASE_HEADERS = ['内部编号', '资产名称', '资产类型', '资产状态', '部门', '区域', '位置', '型号', '财务编号', '备注'];
 const IMPORT_BASE_HEADERS = [
-  '编号类型', '内部编号', '内部编号后缀', '资产名称', '资产类型', '资产状态',
+  '内部编号', '内部编号后缀', '资产名称', '资产类型', '资产状态',
   '部门', '区域', '位置', '型号', '财务编号', '备注',
 ];
 
@@ -25,8 +67,6 @@ const HEADER_ALIASES = {
   财务号: '财务编号',
   财务编码: '财务编号',
   编号后缀: '内部编号后缀',
-  编号类别: '编号类型',
-  编号种类: '编号类型',
   资产编号后缀: '内部编号后缀',
   编号后四位: '内部编号后缀',
   说明: '备注',
@@ -91,9 +131,9 @@ export async function buildImportTemplate(db) {
     style: index <= 10 ? { numFmt: '@' } : undefined,
   }));
   sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: headers.length } };
-  sheet.getColumn(2).width = 18;
+  sheet.getColumn(1).width = 18;
   sheet.getColumn(3).width = 26;
-  sheet.getColumn(8).width = 20;
+  sheet.getColumn(7).width = 20;
 
   const statuses = await db('statuses').where({ is_active: true }).orderBy('sort_order');
   const types = await db('asset_types').where({ is_active: true }).orderBy('sort_order');
@@ -108,15 +148,14 @@ export async function buildImportTemplate(db) {
       };
     }
   };
-  addListValidation('D', types.map((t) => t.name));
-  addListValidation('E', statuses.map((s) => s.name));
+  addListValidation('C', types.map((t) => t.name));
+  addListValidation('D', statuses.map((s) => s.name));
 
   const help = workbook.addWorksheet('填写说明');
   help.columns = [{ width: 24 }, { width: 100 }];
   const lines = [
     ['字段', '说明'],
-    ['编号类型', '选填。填写编号类型名称（如 电脑编号、打印机编号、仪器编号、仪器主机编号）；留空时使用导入页选择的默认编号类型。内部编号只在同一编号类型内唯一，财务编号可跨类型重复。'],
-    ['内部编号', '选填。留空时按所选前缀自动生成；填写完整编号时对同编号类型下的在用资产唯一，删除后的编号可以重新使用。允许字母、数字、下划线、中划线、点、斜杠、括号和中文。'],
+    ['内部编号', '选填。留空时按所选前缀自动生成；允许字母、数字、下划线、中划线、点、斜杠、括号和中文，1-64 位，不能有空格。系统不强制编号唯一，重复的编号照常导入（旧账中可能有同号资产）。'],
     ['内部编号后缀', '选填。与“内部编号”二选一。只填数字时，系统拼接所选前缀并按补零位数生成，例如前缀 BG-DN- + 0044 = BG-DN-0044。'],
     ['资产名称', '必填。'],
     ['资产类型', '必填，填写系统中已启用的资产类型名称。'],
@@ -125,6 +164,7 @@ export async function buildImportTemplate(db) {
     ['区域 / 位置', '选填。位置必须填写在对应区域下；填写位置时区域不能为空。'],
     ['型号 / 财务编号 / 备注', '选填。财务编号可重复、可留空。'],
     ['扩展字段', '表头与系统中扩展字段名称一致时自动导入；仅对该资产类型模板中的字段生效。'],
+    ['关联资产字段', '若扩展字段配置了“关联资产”（如“仪器编号”关联“C类仪器”），该列请填写目标资产的内部编号。编号允许重复：同一编号有多台时写成“编号#2”指定第 2 台（按录入先后排序），系统内部仍以资产 ID 区分，不会混淆。'],
     ['照片', '照片请在系统内编辑资产时上传，Excel 不包含照片。'],
     ['限制', '单次最多导入 1000 行；有错误的行会跳过，其余行正常导入。'],
   ];
@@ -136,7 +176,7 @@ export async function buildImportTemplate(db) {
   return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
-export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) {
+export async function importAssets(db, actor, buffer, { prefixId } = {}) {
   const workbook = new ExcelJS.Workbook();
   try {
     await workbook.xlsx.load(buffer);
@@ -175,22 +215,13 @@ export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) 
     if (!headerMap.has(required)) throw badRequest(`缺少必填列：${required}`);
   }
 
-  const [types, statuses, departments, areas, locations, codeTypes] = await Promise.all([
+  const [types, statuses, departments, areas, locations] = await Promise.all([
     db('asset_types').select('id', 'name', 'is_active'),
     db('statuses').select('id', 'name', 'is_active'),
     db('departments').select('id', 'name'),
     db('areas').select('id', 'name'),
     db('locations').select('id', 'name', 'area_id'),
-    db('code_types').select('id', 'name', 'is_active'),
   ]);
-  // 未指定默认编号类型时，使用第一个启用的编号类型。
-  let defaultCodeType = codeTypeId ? await assertCodeType(db, Number(codeTypeId), { requireActive: true }) : null;
-  if (!defaultCodeType) {
-    const active = codeTypes
-      .filter((t) => t.is_active === true || t.is_active === 1)
-      .sort((a, b) => Number(a.id) - Number(b.id));
-    defaultCodeType = active[0] || (await listCodeTypes(db))[0];
-  }
   const buildNameMap = (rows) => {
     const map = new Map();
     const ambiguous = new Set();
@@ -201,7 +232,6 @@ export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) 
     }
     return { map, ambiguous };
   };
-  const codeTypeMap = buildNameMap(codeTypes);
   const typeMap = buildNameMap(types);
   const statusMap = buildNameMap(statuses);
   const deptMap = buildNameMap(departments);
@@ -271,14 +301,6 @@ export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) 
         location = locationByArea.get(key) || null;
         if (!location) throw badRequest(`第 ${rowNumber} 行：区域“${area.name}”下不存在位置“${locationName}”，请先在系统中维护`);
       }
-      const codeTypeName = headerMap.has('编号类型') ? trimOrNull(values.get(headerMap.get('编号类型'))) : null;
-      const codeType = codeTypeName
-        ? resolveName(codeTypeMap, codeTypeName, '编号类型', rowNumber)
-        : defaultCodeType;
-      if (!codeType) throw badRequest('没有可用的编号类型，请先在基础配置中维护');
-      if (!(codeType.is_active === true || codeType.is_active === 1)) {
-        throw badRequest(`编号类型“${codeType.name}”已停用`);
-      }
       const internalCode = trimOrNull(values.get(headerMap.get('内部编号')));
       const internalCodeSuffix = trimOrNull(values.get(headerMap.get('内部编号后缀')));
       if (internalCode && internalCodeSuffix) {
@@ -294,8 +316,10 @@ export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) 
       const allowedFields = await getTemplateIds(type.id);
       const customFields = [];
       for (const { colNumber, field } of customColumns) {
-        const value = trimOrNull(values.get(colNumber));
+        let value = trimOrNull(values.get(colNumber));
         if (value && allowedFields.has(Number(field.id))) {
+          // 关联资产字段：Excel 里填的是目标资产编号，这里换算成资产 ID 再提交。
+          if (isRefField(field)) value = await resolveRefCodeValue(db, field, value, rowNumber);
           customFields.push({ fieldId: Number(field.id), value });
         }
       }
@@ -306,7 +330,6 @@ export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) 
         internalCodeSuffix: internalCodeSuffix || undefined,
         name,
         typeId: type.id,
-        codeTypeId: codeType.id,
         statusId: status.id,
         departmentId: department?.id ?? null,
         areaId: area?.id ?? null,
@@ -319,7 +342,6 @@ export async function importAssets(db, actor, buffer, { prefixId, codeTypeId }) 
       created.push({
         row: rowNumber,
         internalCode: asset.internalCode,
-        codeType: asset.codeType?.name || codeType.name,
         name: asset.name,
       });
     } catch (err) {
@@ -342,6 +364,20 @@ export async function exportAssets(db, filters) {
       const key = `${v.asset_id}:${v.field_definition_id}`;
       valueMap.set(key, v.value_text);
     }
+  }
+  // 关联资产字段导出时写成编号文本，而不是内部 ID。
+  const refFields = fields.filter(isRefField);
+  if (refFields.length && assetIds.length) {
+    const entries = [];
+    for (const assetId of assetIds) {
+      for (const field of refFields) {
+        entries.push({ assetId, fieldId: Number(field.id), value: valueMap.get(`${assetId}:${field.id}`) });
+      }
+    }
+    const display = await expandRefValues(db, refFields.map((f) => ({
+      id: Number(f.id), ref_field_key: f.ref_field_key, ref_asset_type_id: f.ref_asset_type_id,
+    })), entries);
+    for (const [key, text] of display) valueMap.set(key, text);
   }
   const workbook = new ExcelJS.Workbook();
   workbook.creator = '资产管理系统';

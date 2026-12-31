@@ -94,7 +94,7 @@ export const GROUP_OPERATION_LABELS = {
 };
 
 
-// 表格列取值：业务字段取 row[col.key]，虚拟列（如编号类型）取 col.value(row)。
+// 表格列取值：业务字段取 row[col.key]，虚拟列（如状态名）取 col.value(row)。
 export function columnCellValue(row, col) {
   if (!row || !col) return '';
   if (typeof col.value === 'function') return col.value(row);

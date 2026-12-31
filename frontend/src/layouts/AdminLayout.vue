@@ -90,7 +90,8 @@ import { ElMessage } from 'element-plus';
 import { useAuthStore } from '@/stores/auth.js';
 import { isNativeApp } from '@/utils/runtime.js';
 
-// 构建时由 Docker 注入（git 标签/分支-提交短哈希）；本地开发显示“内部版”。
+// 版本号格式为“年份-v大版本.修订号”（如 2026-v1.8）：年份与修订号由构建脚本按 Git 计算，
+// 大版本写在仓库根目录 VERSION 文件。本地开发同样会拼出真实版本号。
 const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
 const versionLabel = computed(() => (appVersion ? `版本 ${appVersion}` : '内部版'));
 

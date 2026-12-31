@@ -53,6 +53,9 @@ services:
     logging: *default-logging
     build:
       context: ./backend
+      args:
+        # 本地构建也带上版本号（与 CI 同一规则：年份-v大版本.修订号）
+        APP_VERSION: ${APP_VERSION:-}
     restart: unless-stopped
     init: true
     environment:
@@ -103,6 +106,8 @@ services:
     logging: *default-logging
     build:
       context: ./frontend
+      args:
+        APP_VERSION: ${APP_VERSION:-}
     restart: unless-stopped
     ports:
       - "${APP_PORT:-8080}:80"

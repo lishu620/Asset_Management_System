@@ -402,6 +402,45 @@ const migrations = [
       }
     },
   },
+  {
+    name: '009_internal_code_repeat_and_drop_code_types',
+    async up(knex) {
+      // 内部编号允许重复（旧账里存在同号记录），编号类型概念取消：
+      // 1) 去掉 (code_type_id, internal_code) 唯一索引，改为普通索引加速按编号查找；
+      // 2) 扩展字段可关联到另一个「扩展字段」（如“仪器编号”下拉直接读取“仪器”类型资产的编号），
+      //    避免人工输入出错；关联值存的是被引用资产的主键集合，来源资产编号变化时自动同步。
+      const isSqlite = knex.client.config.client === 'better-sqlite3';
+      if (isSqlite) {
+        await knex.raw('DROP INDEX IF EXISTS uq_assets_code_type_internal_code');
+        await knex.raw('CREATE INDEX IF NOT EXISTS idx_assets_internal_code ON assets (internal_code)');
+      } else {
+        const rows = await knex.raw(
+          "SELECT index_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'assets' AND index_name = 'uq_assets_code_type_internal_code'",
+        );
+        if (Array.isArray(rows) && rows[0] && rows[0].length > 0) {
+          await knex.raw('ALTER TABLE assets DROP INDEX uq_assets_code_type_internal_code');
+        }
+        const plain = await knex.raw(
+          "SELECT index_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'assets' AND index_name = 'idx_assets_internal_code'",
+        );
+        if (!(Array.isArray(plain) && plain[0] && plain[0].length > 0)) {
+          await knex.raw('ALTER TABLE assets ADD INDEX idx_assets_internal_code (internal_code)');
+        }
+      }
+      if (!(await knex.schema.hasColumn('field_definitions', 'ref_asset_type_id'))) {
+        await knex.schema.alterTable('field_definitions', (t) => {
+          // 该字段从一个资产类型里取编号（如“仪器编号”取“C类仪器”的编号），值存被引用资产 ID
+          t.bigInteger('ref_asset_type_id').unsigned().nullable();
+        });
+      }
+      if (!(await knex.schema.hasColumn('field_definitions', 'ref_field_key'))) {
+        await knex.schema.alterTable('field_definitions', (t) => {
+          // internal_code / finance_code / 目标类型扩展字段的 field_key
+          t.string('ref_field_key', 64).nullable();
+        });
+      }
+    },
+  },
 ];
 
 export const defaultStatuses = [

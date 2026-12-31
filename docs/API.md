@@ -45,7 +45,6 @@
 | `keyword` | 内部编号、名称、财务编号、型号模糊搜索 |
 | `statusIds` | 状态 ID，多值可用逗号或重复参数 |
 | `typeIds` | 资产类型 ID，多值 |
-| `codeTypeIds` | 编号类型 ID，多值 |
 | `departmentId` / `areaId` | 部门/区域树节点 ID；自动包含全部下级 |
 | `locationId` | 位置 ID；如同时传 `areaId`，位置应属于该区域 |
 | `financeCode` | 财务编号精确匹配 |
@@ -73,7 +72,6 @@
 {
   "mode": "auto",
   "prefixId": 1,
-  "codeTypeId": 1,
   "name": "财务部主机 · 张伟",
   "typeId": 1,
   "statusId": 1,
@@ -93,8 +91,8 @@
 
 - `mode=auto`：必须传 `prefixId`，系统生成内部编号。
 - `mode=suffix`：必须传 `prefixId` 与 `internalCodeSuffix`（纯数字，1-10 位），系统按前缀补零生成；如 `BG-DN-` + `0044` → `BG-DN-0044`。手工后缀大于当前流水号时自动推进流水号。
-- `mode=manual`：必须传 `internalCode`，在所选编号类型内唯一；支持完整历史编号。
-- `codeTypeId`：必填，编号类型（`/admin/code-types`）；内部编号只在同一编号类型内查重，不同编号类型可复用同一字符串。
+- `mode=manual`：必须传 `internalCode`，允许重复；支持完整历史编号。
+- 内部编号不再强制唯一；`PATCH /admin/assets/:id` 可传 `internalCode` 修改编号，改动记入操作履历。
 - `prefix` 允许大写字母、数字、短横线，长度 1-24，必须字母或数字开头。
 - `customFields`：只允许当前资产类型模板中的字段；必填字段不可为空。
 - `photoAttachmentIds`：先上传得到未绑定附件 ID，再随资产创建绑定。
@@ -108,7 +106,7 @@
 | PATCH | `/admin/assets/:id` | 可改名称、类型、状态、归属、型号、财务编号、备注、扩展字段；内部编号不可改 |
 | DELETE | `/admin/assets/:id` | 软删除；自动移出资产组并清空主设备；内部编号归档后可由新资产重新使用 |
 | POST | `/admin/assets/bulk-update` | `{ids,departmentId?,areaId?,locationId?,statusId?}`，只改选中资产，最多 500 台；仅改区域时会清空原位置 |
-| POST | `/admin/assets/import?prefixId=&codeTypeId=` | multipart 字段 `file`，`.xlsx`，最多 1000 行/10MB；逐行返回结果 |
+| POST | `/admin/assets/import?prefixId=` | multipart 字段 `file`，`.xlsx`，最多 1000 行/10MB；逐行返回结果 |
 | GET | `/admin/area-locations/template` | 操作员 | 下载区域/位置批量维护模板 |
 | GET | `/admin/area-locations/export` | 操作员 | 导出当前区域与位置（含可选门牌号） |
 | POST | `/admin/area-locations/import` | 操作员 | multipart 字段 `file`，`.xlsx`；批量新增、更新、删除区域/位置 |
@@ -117,7 +115,7 @@
 
 ### Excel 导入约定
 
-- 必填列：`资产名称`、`资产类型`、`资产状态`（需为启用状态）；`编号类型` 填系统中的编号类型名称（如 电脑编号、打印机编号），留空时使用导入页 `codeTypeId`。
+- 必填列：`资产名称`、`资产类型`、`资产状态`（需为启用状态）；内部编号允许重复，可不填（按导入页所选前缀生成）。
 - `内部编号` 与 `内部编号后缀` 二选一：
   - 完整编号：按完整值校验唯一性；
   - 仅数字后缀：使用导入页 `prefixId` 拼接并补零，例如 `BG-DN-` + `0044` → `BG-DN-0044`；未选前缀时该行失败。
@@ -153,7 +151,6 @@
 | 部门 | `/admin/departments`、`/admin/departments/:id` | GET / POST / PATCH / DELETE |
 | 区域 | `/admin/areas`、`/admin/areas/:id` | GET / POST / PATCH / DELETE |
 | 位置 | `/admin/locations`、`/admin/locations/:id` | GET / POST / PATCH / DELETE；创建/修改需传 `areaId`，可选 `doorNo` |
-| 编号类型 | `/admin/code-types`、`/admin/code-types/:id` | GET（含引用数）/ POST / PATCH / DELETE；`POST /admin/code-types/:id/rename-prefix` 按类型批量改前缀 |
 | 编号前缀 | `/admin/prefixes`、`/admin/prefixes/:id` | GET / POST / PATCH / DELETE |
 | 扩展字段 | `/admin/fields`、`/admin/fields/:id` | GET / POST / PATCH / DELETE |
 | 类型模板 | `/admin/types/:id/fields` | GET / PUT（整表替换） |
@@ -227,8 +224,7 @@
 | `UNAUTHORIZED` / `INVALID_CREDENTIALS` | 401 | 未登录 / 账号密码错误 |
 | `FORBIDDEN` | 403 | 角色权限不足或账号停用 |
 | `NOT_FOUND` | 404 | 数据不存在 |
-| `INTERNAL_CODE_EXISTS` | 409 | 内部编号已被同编号类型的在用资产占用；已删除资产的编号可重新使用 |
-| `CODE_TYPE_EXISTS` / `CODE_TYPE_IN_USE` / `CODE_TYPE_LAST` | 409 | 编号类型重名 / 已被资产引用不能删除 / 至少保留一个编号类型 |
+| `FIELD_IN_USE` | 409 | 扩展字段已有数据，不能删除、改数据类型或改关联设置 |
 | `MARKER_EXISTS` | 409 | 同一平面图上已有同名房间标注 |
 | `MARKER_ASSET_EXISTS` | 409 | 该资产在这张平面图上已标注过 |
 | `FLOOR_PLAN_EXISTS` | 409 | 同一区域下已存在同名平面图 |

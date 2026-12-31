@@ -1,5 +1,5 @@
 import {
-  assetTypeSchema, assetTypeUpdateSchema, codeTypeRenameSchema, codeTypeSchema, codeTypeUpdateSchema, createLocationSchema,
+  assetTypeSchema, assetTypeUpdateSchema, createLocationSchema,
   locationMarkerSchema, locationMarkersSchema,
   ok, fieldSchema, fieldUpdateSchema, idParams,
   nodeSchema, nodeUpdateSchema, prefixSchema, prefixUpdateSchema, statusSchema,
@@ -7,12 +7,12 @@ import {
 } from './schemas.js';
 import { parse, badRequest } from '../lib/utils.js';
 import {
-  createCodeType, createField, createNode, createPrefix, createStatus, createType, deleteCodeType,
-  deleteField, deleteNode, deletePrefix, deleteStatus, deleteType, getTypeTemplate, listCodeTypes,
+  createField, createNode, createPrefix, createStatus, createType, deleteField,
+  deleteNode, deletePrefix, deleteStatus, deleteType, getTypeTemplate,
   listFields, listNodes, listPrefixes, listStatuses, listTypes, placePlanMarkers,
-  renameCodeTypeWithPrefix, replaceTypeTemplate, updateCodeType,
-  updateField, updateNode, updatePrefix, updateStatus, updateType,
+  replaceTypeTemplate, updateField, updateNode, updatePrefix, updateStatus, updateType,
 } from '../services/dictionaryService.js';
+import { listRefOptions } from '../services/refFieldService.js';
 import {
   buildAreaLocationTemplate, exportAreaLocations, importAreaLocations,
 } from '../services/areaLocationExcel.js';
@@ -32,29 +32,6 @@ export async function dictionaryRoutes(app) {
 
   app.get('/api/admin/statuses', routeOpts, async () => {
     return ok(await listStatuses(app.db, { withCounts: true }));
-  });
-
-  app.get('/api/admin/code-types', routeOpts, async () => {
-    return ok(await listCodeTypes(app.db, { withCounts: true }));
-  });
-  app.post('/api/admin/code-types', routeOpts, async (request, reply) => {
-    const data = parse(codeTypeSchema, request.body);
-    reply.code(201);
-    return ok(await createCodeType(app.db, data));
-  });
-  app.patch('/api/admin/code-types/:id', routeOpts, async (request) => {
-    const { id } = parse(idParams, request.params);
-    const data = parse(codeTypeUpdateSchema, request.body);
-    return ok(await updateCodeType(app.db, id, data));
-  });
-  app.post('/api/admin/code-types/:id/rename-prefix', routeOpts, async (request) => {
-    const { id } = parse(idParams, request.params);
-    const data = parse(codeTypeRenameSchema, request.body);
-    return ok(await renameCodeTypeWithPrefix(app.db, id, data));
-  });
-  app.delete('/api/admin/code-types/:id', routeOpts, async (request) => {
-    const { id } = parse(idParams, request.params);
-    return ok(await deleteCodeType(app.db, id));
   });
 
   app.get('/api/admin/asset-types', routeOpts, async () => {
@@ -199,6 +176,11 @@ export async function dictionaryRoutes(app) {
 
   app.get('/api/admin/fields', routeOpts, async () => {
     return ok(await listFields(app.db));
+  });
+  // 关联资产字段的可选项：目标资产类型下的在用资产及其编号。
+  app.get('/api/admin/fields/:id/ref-options', routeOpts, async (request) => {
+    const { id } = parse(idParams, request.params);
+    return ok(await listRefOptions(app.db, id, { keyword: request.query?.keyword }));
   });
   app.post('/api/admin/fields', routeOpts, async (request, reply) => {
     const data = parse(fieldSchema, request.body);

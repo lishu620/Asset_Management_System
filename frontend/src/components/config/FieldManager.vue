@@ -35,6 +35,14 @@
           <span v-else class="muted-note">{{ typeHint(row.dataType) }}</span>
         </template>
       </el-table-column>
+      <el-table-column label="关联资产" min-width="150">
+        <template #default="{ row }">
+          <span v-if="row.refAssetTypeId" class="muted-note">
+            取「{{ meta.typeMap.get(Number(row.refAssetTypeId))?.name || '未知类型' }}」的{{ refKeyLabel(row.refFieldKey) }}
+          </span>
+          <span v-else class="muted-note">—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="数据量" width="90" align="center">
         <template #default="{ row }">{{ row.valueCount }}</template>
       </el-table-column>
@@ -93,6 +101,44 @@
           />
           <div class="form-hint">至少配置一个选项；用于资产表单的下拉选择。</div>
         </el-form-item>
+        <el-form-item label="关联资产（可选）">
+          <div class="ref-config">
+            <el-select
+              v-model="form.refAssetTypeId"
+              clearable
+              placeholder="关联到哪个资产类型"
+              class="ref-select"
+              @change="onRefTypeChange"
+            >
+              <el-option
+                v-for="type in meta.assetTypes"
+                :key="type.id"
+                :label="type.isActive ? type.name : `${type.name}（已停用）`"
+                :value="type.id"
+              />
+            </el-select>
+            <el-select
+              v-model="form.refFieldKey"
+              clearable
+              :disabled="!form.refAssetTypeId"
+              placeholder="取该类型的哪个编号"
+              class="ref-select"
+            >
+              <el-option label="内部编号" value="internal_code" />
+              <el-option label="财务编号" value="finance_code" />
+              <el-option
+                v-for="field in refFieldOptions"
+                :key="field.key"
+                :label="`扩展字段：${field.label}`"
+                :value="field.key"
+              />
+            </el-select>
+          </div>
+          <div class="form-hint">
+            如“仪器电脑”的“仪器编号”关联到“C类仪器”的“内部编号”：录入时直接从下拉里选已有仪器，
+            仪器改编号后这里自动跟着变，不用手工输入。已录入数据的字段不能再改关联设置。
+          </div>
+        </el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="form.isActive" />
           <span class="form-tip">停用后不出现在表单和模板中</span>
@@ -107,7 +153,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { dictApi } from '@/api/index.js';
 import { useMetaStore } from '@/stores/meta.js';
@@ -129,7 +175,16 @@ const typeOptions = [
   { value: 'attachment', label: '附件标识' },
 ];
 
-const form = reactive({ key: '', label: '', dataType: 'text', options: [], isActive: true });
+const form = reactive({
+  key: '', label: '', dataType: 'text', options: [], isActive: true,
+  refAssetTypeId: null, refFieldKey: null,
+});
+// 关联目标类型下可作为取值的扩展字段（来自类型模板）
+const refFieldOptions = computed(() => (
+  form.refAssetTypeId
+    ? meta.fieldsForType(form.refAssetTypeId).filter((f) => f.key !== form.key)
+    : []
+));
 const rules = {
   label: [{ required: true, message: '请输入字段名称', trigger: 'blur' }],
   key: [
@@ -145,6 +200,15 @@ const rules = {
     trigger: 'change',
   }],
 };
+
+const refKeyLabel = (key) => ({
+  internal_code: '内部编号',
+  finance_code: '财务编号',
+}[key] || (fields.value.find((f) => f.key === key)?.label ? `扩展字段「${fields.value.find((f) => f.key === key).label}」` : key));
+
+function onRefTypeChange() {
+  form.refFieldKey = null;
+}
 
 const typeLabel = (type) => typeOptions.find((t) => t.value === type)?.label || type;
 const typeTag = (type) => ({ text: 'info', number: 'success', date: 'warning', select: 'primary', textarea: 'info', attachment: 'danger' }[type] || 'info');
@@ -172,6 +236,8 @@ function openCreate() {
   form.dataType = 'text';
   form.options = [];
   form.isActive = true;
+  form.refAssetTypeId = null;
+  form.refFieldKey = null;
   dialogVisible.value = true;
   formRef.value?.clearValidate?.();
 }
@@ -183,6 +249,8 @@ function openEdit(row) {
   form.dataType = row.dataType;
   form.options = [...(row.options || [])];
   form.isActive = row.isActive;
+  form.refAssetTypeId = row.refAssetTypeId ?? null;
+  form.refFieldKey = row.refFieldKey || null;
   dialogVisible.value = true;
   formRef.value?.clearValidate?.();
 }
@@ -199,6 +267,8 @@ async function save() {
         dataType: form.dataType,
         options: form.options,
         isActive: form.isActive,
+        refAssetTypeId: form.refAssetTypeId ?? null,
+        refFieldKey: form.refAssetTypeId ? form.refFieldKey : null,
       });
       ElMessage.success('扩展字段已更新');
     } else {
@@ -208,6 +278,8 @@ async function save() {
         dataType: form.dataType,
         options: form.options,
         isActive: form.isActive,
+        refAssetTypeId: form.refAssetTypeId ?? null,
+        refFieldKey: form.refAssetTypeId ? form.refFieldKey : null,
       });
       ElMessage.success('扩展字段已创建');
     }
@@ -269,6 +341,8 @@ onMounted(load);
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 .form-hint { font-size: 10.5px; color: var(--muted-light); line-height: 1.5; margin-top: 4px; }
 .form-tip { margin-left: 10px; font-size: 10.5px; color: var(--muted-light); }
+.ref-config { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
+.ref-select { width: 100%; }
 @media (max-width: 720px) {
   .panel-toolbar { flex-direction: column; }
   .form-grid { grid-template-columns: 1fr; }

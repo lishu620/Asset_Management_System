@@ -30,7 +30,6 @@ export const assetFilterQuery = z.object({
   keyword: z.string().trim().max(128).optional(),
   statusIds: queryIds,
   typeIds: queryIds,
-  codeTypeIds: queryIds,
   departmentId: optionalQueryId,
   areaId: optionalQueryId,
   locationId: optionalQueryId,
@@ -54,7 +53,6 @@ export const createAssetSchema = z.object({
   internalCodeSuffix: z.string().trim().regex(/^\d{1,10}$/, '编号后缀只能是数字').optional(),
   name: z.string().trim().min(1, '资产名称不能为空').max(128),
   typeId: z.coerce.number().int().positive(),
-  codeTypeId: z.coerce.number().int().positive(),
   statusId: z.coerce.number().int().positive(),
   departmentId: nullableBodyId,
   areaId: nullableBodyId,
@@ -68,6 +66,7 @@ export const createAssetSchema = z.object({
 });
 
 export const updateAssetSchema = z.object({
+  internalCode: z.string().trim().min(1).max(64).optional(),
   name: z.string().trim().min(1).max(128).optional(),
   typeId: z.coerce.number().int().positive().optional(),
   statusId: z.coerce.number().int().positive().optional(),
@@ -143,27 +142,7 @@ export const assetTypeUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 }).refine((v) => Object.keys(v).length > 0, '没有需要修改的内容');
 
-export const codeTypeSchema = z.object({
-  name: z.string().trim().min(1).max(32),
-  code: z.string().trim().max(16).optional(),
-  sortOrder: z.coerce.number().int().min(0).max(99999).optional(),
-  isActive: z.boolean().optional(),
-});
-
-export const codeTypeUpdateSchema = z.object({
-  name: z.string().trim().min(1).max(32).optional(),
-  code: z.string().trim().max(16).optional(),
-  sortOrder: z.coerce.number().int().min(0).max(99999).optional(),
-  isActive: z.boolean().optional(),
-}).refine((v) => Object.keys(v).length > 0, '没有需要修改的内容');
-
 const markerCoord = z.coerce.number().min(0, '坐标需为 0~1 之间的比例值').max(1, '坐标需为 0~1 之间的比例值');
-
-export const codeTypeRenameSchema = z.object({
-  name: z.string().trim().min(1).max(32),
-  from: z.string().trim().min(1).max(16),
-  to: z.string().trim().min(1).max(16),
-});
 
 export const createLocationSchema = nodeSchema.extend({
   // 新建位置时可直接在平面图上标出（id 为平面图 ID，x/y 为 0~1 相对坐标）。
@@ -243,12 +222,20 @@ export const prefixUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+const refConfigFields = {
+  // 关联资产：refAssetTypeId 为目标资产类型，refFieldKey 为取值来源
+  // （internal_code / finance_code，或该类型某个扩展字段的字段标识）。
+  refAssetTypeId: nullableBodyId,
+  refFieldKey: z.string().trim().max(64).nullable().optional(),
+};
+
 export const fieldSchema = z.object({
   key: z.string().trim().min(2).max(64),
   label: z.string().trim().min(1).max(64),
   dataType: z.enum(['text', 'number', 'date', 'select', 'textarea', 'attachment']),
   options: z.array(z.string()).optional(),
   isActive: z.boolean().optional(),
+  ...refConfigFields,
 });
 
 export const fieldUpdateSchema = z.object({
@@ -256,6 +243,7 @@ export const fieldUpdateSchema = z.object({
   dataType: z.enum(['text', 'number', 'date', 'select', 'textarea', 'attachment']).optional(),
   options: z.array(z.string()).optional(),
   isActive: z.boolean().optional(),
+  ...refConfigFields,
 });
 
 export const typeTemplateSchema = z.object({

@@ -61,12 +61,7 @@ export async function adminAssetRoutes(app) {
       prefixId = Number(request.query.prefixId);
       if (!Number.isInteger(prefixId) || prefixId <= 0) throw badRequest('编号前缀无效');
     }
-    let codeTypeId;
-    if (request.query.codeTypeId !== undefined && request.query.codeTypeId !== '') {
-      codeTypeId = Number(request.query.codeTypeId);
-      if (!Number.isInteger(codeTypeId) || codeTypeId <= 0) throw badRequest('编号类型无效');
-    }
-    const result = await importAssets(app.db, request.user, buffer, { prefixId, codeTypeId });
+    const result = await importAssets(app.db, request.user, buffer, { prefixId });
     return ok(result);
   });
 

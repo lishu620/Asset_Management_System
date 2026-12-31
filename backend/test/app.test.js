@@ -79,7 +79,6 @@ async function createAsset(token, payload = {}) {
       prefixId: await prefixId(),
       name: `测试资产-${Math.random().toString(36).slice(2, 8)}`,
       typeId: 1,
-      codeTypeId: 1,
       statusId: 1,
       ...payload,
     },
@@ -121,7 +120,7 @@ describe('权限与匿名访问', () => {
       token: admin.token, payload: { name: '管理员改名' },
     })).status).toBe(403);
     expect((await call('POST', '/api/admin/assets', {
-      token: admin.token, payload: { name: 'x', typeId: 1, codeTypeId: 1, statusId: 1 },
+      token: admin.token, payload: { name: 'x', typeId: 1, statusId: 1 },
     })).status).toBe(403);
 
     const badLogin = await call('POST', '/api/auth/login', { payload: { username: 'operator', password: 'wrong-password' } });
@@ -130,7 +129,7 @@ describe('权限与匿名访问', () => {
 });
 
 describe('编号规则', () => {
-  it('自动编号、手工编号唯一、删除后编号可重新使用', async () => {
+  it('自动编号、手工编号允许重复、删除后编号可重新使用', async () => {
     const { token } = await login('operator', 'Operator@123456');
     const auto = await createAsset(token, { name: '自动编号资产' });
     expect(auto.internalCode).toMatch(/^ZC\d{4}$/);
@@ -138,66 +137,47 @@ describe('编号规则', () => {
     const manual = await createAsset(token, { mode: 'manual', internalCode: 'legacy001', name: '手工编号资产' });
     expect(manual.internalCode).toBe('LEGACY001');
 
-    expect((await call('POST', '/api/admin/assets', {
+    // 内部编号不再强制唯一：旧账中存在同号记录，允许重复录入。
+    const duplicate = await call('POST', '/api/admin/assets', {
       token,
-      payload: { mode: 'manual', internalCode: 'LEGACY001', name: '重复编号', typeId: 1, codeTypeId: 1, statusId: 1 },
-    })).status).toBe(409);
+      payload: { mode: 'manual', internalCode: 'LEGACY001', name: '重复编号', typeId: 1, statusId: 1 },
+    });
+    expect(duplicate.status).toBe(201);
+    expect(duplicate.body.data.internalCode).toBe('LEGACY001');
+
+    // 内部编号可随时修改，并记入操作履历。
+    const renamed = await call('PATCH', `/api/admin/assets/${manual.id}`, {
+      token, payload: { internalCode: 'legacy002' },
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.data.internalCode).toBe('LEGACY002');
+    const history = await call('GET', `/api/secure/assets/${manual.id}/history`, { token });
+    const updateLog = history.body.data.items.find((item) => item.action === 'UPDATE');
+    expect(JSON.stringify(updateLog.changes)).toContain('LEGACY002');
+
+    const badCode = await call('PATCH', `/api/admin/assets/${manual.id}`, {
+      token, payload: { internalCode: 'BAD CODE' },
+    });
+    expect(badCode.status).toBe(400);
 
     expect((await call('DELETE', `/api/admin/assets/${manual.id}`, { token })).status).toBe(200);
     const reused = await call('POST', '/api/admin/assets', {
       token,
-      payload: { mode: 'manual', internalCode: 'LEGACY001', name: '删除后复用', typeId: 1, codeTypeId: 1, statusId: 1 },
+      payload: { mode: 'manual', internalCode: 'LEGACY002', name: '删除后复用', typeId: 1, statusId: 1 },
     });
     expect(reused.status).toBe(201);
-    expect(reused.body.data.internalCode).toBe('LEGACY001');
+    expect(reused.body.data.internalCode).toBe('LEGACY002');
 
     expect((await call('GET', `/api/public/assets/${manual.id}`)).status).toBe(404);
   });
 });
 
-describe('编号类型', () => {
-  it('同一字符串编号可在不同编号类型下复用，同类型内仍唯一', async () => {
+describe('编号类型已移除', () => {
+  it('编号类型接口与资产上的编号类型字段不再存在', async () => {
     const { token } = await login('operator', 'Operator@123456');
-    const created = await call('POST', '/api/admin/code-types', {
-      token, payload: { name: '仪器编号-EQ', isActive: false },
-    });
-    expect(created.status).toBe(201);
-    const instrumentType = created.body.data.id;
-    expect((await call('PATCH', `/api/admin/code-types/${instrumentType}`, { token, payload: { isActive: true } })).status).toBe(200);
-
-    const computerCode = await createAsset(token, {
-      mode: 'manual', internalCode: 'SHARED-001', codeTypeId: 1,
-    });
-    expect(computerCode.internalCode).toBe('SHARED-001');
-    expect(computerCode.codeType.name).toBe('电脑编号');
-
-    const instrumentCode = await createAsset(token, {
-      mode: 'manual', internalCode: 'SHARED-001', codeTypeId: instrumentType,
-    });
-    expect(instrumentCode.internalCode).toBe('SHARED-001');
-    expect(instrumentCode.codeType.id).toBe(instrumentType);
-
-    const duplicate = await call('POST', '/api/admin/assets', {
-      token,
-      payload: { mode: 'manual', internalCode: 'SHARED-001', codeTypeId: instrumentType, name: '重复', typeId: 1, statusId: 1 },
-    });
-    expect(duplicate.status).toBe(409);
-    expect(duplicate.body.error.message).toContain('仪器编号');
-
-    const filtered = await call('GET', `/api/public/assets?codeTypeIds=${instrumentType}`, {});
-    expect(filtered.status).toBe(200);
-    expect(filtered.body.data.items.every((a) => a.codeType.id === instrumentType)).toBe(true);
-    expect(filtered.body.data.total).toBe(1);
-
-    const used = await call('DELETE', `/api/admin/code-types/${instrumentType}`, { token });
-    expect(used.status).toBe(409);
-    const stopped = await call('PATCH', `/api/admin/code-types/${instrumentType}`, { token, payload: { isActive: false } });
-    expect(stopped.status).toBe(200);
-    const blocked = await call('POST', '/api/admin/assets', {
-      token,
-      payload: { mode: 'auto', prefixId: await prefixId(), codeTypeId: instrumentType, name: '停用类型', typeId: 1, statusId: 1 },
-    });
-    expect(blocked.status).toBe(400);
+    expect((await call('GET', '/api/admin/code-types', { token })).status).toBe(404);
+    const asset = await createAsset(token, { name: '无编号类型资产' });
+    expect(asset.codeType).toBeUndefined();
   });
 
   it('放宽后的编号规则：允许括号、点、斜杠和中文，拒绝空格', async () => {
@@ -208,7 +188,7 @@ describe('编号类型', () => {
     }
     const spaced = await call('POST', '/api/admin/assets', {
       token,
-      payload: { mode: 'manual', internalCode: 'BAD CODE', codeTypeId: 1, name: '空格', typeId: 1, statusId: 1 },
+      payload: { mode: 'manual', internalCode: 'BAD CODE', name: '空格', typeId: 1, statusId: 1 },
     });
     expect(spaced.status).toBe(400);
   });
@@ -341,7 +321,7 @@ describe('附件', () => {
       token,
       payload: {
         mode: 'auto', prefixId: await prefixId(), name: '带照片资产',
-        typeId: 1, codeTypeId: 1, statusId: 1, photoAttachmentIds: [pending.id],
+        typeId: 1, statusId: 1, photoAttachmentIds: [pending.id],
       },
     });
     expect(res.status).toBe(201);
@@ -364,7 +344,7 @@ describe('离线同步幂等', () => {
     const clientRequestId = crypto.randomUUID();
     const payload = {
       mode: 'auto', prefixId: await prefixId(), name: '离线幂等测试资产',
-      typeId: 1, codeTypeId: 1, statusId: 1, clientRequestId,
+      typeId: 1, statusId: 1, clientRequestId,
     };
     const first = await call('POST', '/api/admin/assets', { token, payload });
     const second = await call('POST', '/api/admin/assets', { token, payload });
@@ -490,8 +470,7 @@ describe('导入导出', () => {
       locationIds[`${areaId}:${name}`] = r.body.data.id;
     }
     const create = async (payload) => {
-      const codeTypeId = (await call('GET', '/api/admin/code-types', { token })).body.data[0].id;
-      const r = await call('POST', '/api/admin/assets', { token, payload: { statusId, codeTypeId, ...payload } });
+      const r = await call('POST', '/api/admin/assets', { token, payload: { statusId, ...payload } });
       return r;
     };
     expect((await create({ name: '电脑甲', typeId: types.get('主机'), mode: 'manual', internalCode: 'IT-PC-001', areaId: areas[0], locationId: locationIds[`${areas[0]}:库房`] })).status).toBe(201);

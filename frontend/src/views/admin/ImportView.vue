@@ -28,8 +28,8 @@
           <div class="tip-title">填写要点</div>
           <ul>
             <li>资产名称、资产类型、资产状态为必填列。</li>
-            <li>“编号类型”列填写电脑编号、打印机编号、仪器编号等；可不填，使用下方选择的默认编号类型。</li>
-            <li>内部编号在同一编号类型内唯一，可包含括号、点、斜杠和中文；留空时按所选前缀自动生成。</li>
+            <li>内部编号可包含括号、点、斜杠和中文，1-64 位且不能有空格；留空时按所选前缀自动生成。</li>
+            <li>内部编号不强制唯一：旧账中的同号资产可以照常导入。</li>
             <li>“内部编号后缀”与“内部编号”二选一：只填数字后缀时，系统拼接所选前缀并补零，例如 BG-DN- + 0044 → BG-DN-0044。</li>
             <li>部门、区域填写系统中已有名称；位置必须属于所填区域，且需先在“位置”中维护。</li>
             <li>财务编号可空、可重复，不参与唯一校验。</li>
@@ -47,21 +47,6 @@
             <p>单次最多 1000 行、10MB；导入过程不会覆盖已有资产。</p>
           </div>
         </div>
-
-        <div class="prefix-row">
-          <label>默认编号类型</label>
-          <el-select v-model="codeTypeId" clearable placeholder="默认第一个启用的编号类型" style="width: 260px">
-            <el-option
-              v-for="t in codeTypeOptions"
-              :key="t.id"
-              :label="t.isActive ? t.name : `${t.name}（已停用）`"
-              :value="t.id"
-            />
-          </el-select>
-        </div>
-        <p class="field-note">
-          Excel 中有“编号类型”列时按该列填写；没有该列或留空时使用这里的默认编号类型。
-        </p>
 
         <div class="prefix-row">
           <label>空白编号使用前缀</label>
@@ -170,7 +155,6 @@
         <el-collapse-item :title="`成功导入的资产（${result.created.length}）`" name="created">
           <el-table :data="result.created" size="small" max-height="260">
             <el-table-column prop="row" label="行号" width="80" />
-            <el-table-column prop="codeType" label="编号类型" width="110" />
             <el-table-column prop="internalCode" label="内部编号" width="160">
               <template #default="{ row }"><span class="mono code-text">{{ row.internalCode }}</span></template>
             </el-table-column>
@@ -189,8 +173,6 @@ import { assetApi, dictApi } from '@/api/index.js';
 
 const prefixes = ref([]);
 const prefixId = ref(null);
-const codeTypeOptions = ref([]);
-const codeTypeId = ref(null);
 const fileList = ref([]);
 const templateLoading = ref(false);
 const importing = ref(false);
@@ -204,8 +186,6 @@ onMounted(async () => {
   try {
     prefixes.value = await dictApi.prefixes();
     prefixId.value = activePrefixes.value[0]?.id ?? null;
-    codeTypeOptions.value = await dictApi.codeTypes();
-    codeTypeId.value = codeTypeOptions.value.find((t) => t.isActive)?.id ?? null;
   } catch {
     // 拦截器提示
   }
@@ -251,7 +231,7 @@ async function runImport() {
   if (!file) return;
   importing.value = true;
   try {
-    result.value = await assetApi.importFile(file, { prefixId: prefixId.value, codeTypeId: codeTypeId.value });
+    result.value = await assetApi.importFile(file, { prefixId: prefixId.value });
     if (result.value.failed === 0) {
       ElMessage.success(`导入完成，成功 ${result.value.success} 行`);
     } else {

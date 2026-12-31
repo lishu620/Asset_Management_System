@@ -43,6 +43,9 @@ function mapField(row) {
     dataType: row.data_type,
     options,
     isActive: asBool(row.is_active),
+    // 关联资产：填了 ref_asset_type_id + ref_field_key 时，表单改为下拉选择另一类资产。
+    refAssetTypeId: row.ref_asset_type_id == null ? null : Number(row.ref_asset_type_id),
+    refFieldKey: row.ref_field_key || null,
     required: row.required === undefined ? undefined : asBool(row.required),
     showInList: row.show_in_list === undefined ? undefined : asBool(row.show_in_list),
     sortOrder: row.t_sort_order !== undefined ? Number(row.t_sort_order) : undefined,
@@ -397,151 +400,6 @@ export async function deleteType(db, id) {
   return { deleted: true };
 }
 
-// ---- 编号类型：内部编号在编号类型内唯一，财务编号跨类型可重复 ----
-function mapCodeType(row, assetCount) {
-  return {
-    id: Number(row.id),
-    name: row.name,
-    code: row.code,
-    sortOrder: Number(row.sort_order),
-    isActive: asBool(row.is_active),
-    assetCount: assetCount === undefined ? undefined : Number(assetCount),
-  };
-}
-
-export async function assertCodeType(db, id, { requireActive = true } = {}) {
-  const value = Number(id);
-  if (!Number.isInteger(value) || value <= 0) throw badRequest('编号类型无效');
-  const row = await db('code_types').where({ id: value }).first();
-  if (!row) throw notFound('编号类型不存在');
-  if (requireActive && !asBool(row.is_active)) throw badRequest(`编号类型“${row.name}”已停用`);
-  return row;
-}
-
-export async function listCodeTypes(db, { withCounts = false } = {}) {
-  const rows = await db('code_types').orderBy([{ column: 'sort_order' }, { column: 'id' }]);
-  if (!withCounts) return rows.map((row) => mapCodeType(row));
-  const counts = await db('assets')
-    .select('code_type_id')
-    .count({ c: '*' })
-    .groupBy('code_type_id');
-  const countMap = new Map(counts.map((r) => [Number(r.code_type_id), Number(r.c)]));
-  return rows.map((row) => mapCodeType(row, countMap.get(Number(row.id)) || 0));
-}
-
-async function assertUniqueCodeTypeName(db, name, excludeId) {
-  const dupQuery = db('code_types').whereRaw('LOWER(name) = ?', [name.toLowerCase()]);
-  if (excludeId) dupQuery.whereNot('id', excludeId);
-  const dup = await dupQuery.first();
-  if (dup) throw conflict('编号类型名称已存在', 'CODE_TYPE_EXISTS');
-}
-
-export async function createCodeType(db, input) {
-  const name = String(input.name || '').trim();
-  if (!name) throw badRequest('编号类型名称不能为空');
-  if (name.length > 32) throw badRequest('编号类型名称最长 32 个字符');
-  await assertUniqueCodeTypeName(db, name);
-  const [id] = await db('code_types').insert({
-    name,
-    code: trimOrNull(input.code) ? String(input.code).trim().toUpperCase().slice(0, 16) : null,
-    sort_order: input.sortOrder ?? 0,
-    is_active: input.isActive ?? true,
-  });
-  return mapCodeType(await db('code_types').where({ id }).first(), 0);
-}
-
-export async function updateCodeType(db, id, input) {
-  const existing = await db('code_types').where({ id }).first();
-  if (!existing) throw notFound('编号类型不存在');
-  const patch = {};
-  if (input.name !== undefined) {
-    const name = String(input.name).trim();
-    if (!name) throw badRequest('编号类型名称不能为空');
-    if (name.length > 32) throw badRequest('编号类型名称最长 32 个字符');
-    await assertUniqueCodeTypeName(db, name, id);
-    patch.name = name;
-  }
-  if (input.code !== undefined) {
-    patch.code = trimOrNull(input.code) ? String(input.code).trim().toUpperCase().slice(0, 16) : null;
-  }
-  if (input.sortOrder !== undefined) patch.sort_order = input.sortOrder;
-  if (input.isActive !== undefined) patch.is_active = input.isActive;
-  if (Object.keys(patch).length) {
-    await db('code_types').where({ id }).update({ ...patch, updated_at: dbDate() });
-  }
-  const used = await db('assets').where({ code_type_id: id }).count({ c: '*' }).first();
-  return mapCodeType(await db('code_types').where({ id }).first(), Number(used.c));
-}
-
-// 改编号类型名称并与全系统内部编号的字母前缀保持一致（如 电脑编号 BG-*、打印机编号 BG-* 需区分）。
-// 只为“尚未被任何资产使用”的编号类型提供，避免一次改动影响大量历史和离线草稿。
-export async function renameCodeTypeWithPrefix(db, id, input) {
-  const type = await db('code_types').where({ id }).first();
-  if (!type) throw notFound('编号类型不存在');
-  const used = await db('assets').where({ code_type_id: id }).count({ c: '*' }).first();
-  if (Number(used.c) > 0) {
-    throw conflict('该编号类型已被资产使用，请新建编号类型后再迁移资产，不能直接改名', 'CODE_TYPE_IN_USE');
-  }
-  const name = String(input.name || '').trim();
-  if (!name) throw badRequest('编号类型名称不能为空');
-  if (name.length > 32) throw badRequest('编号类型名称最长 32 个字符');
-  const from = String(input.from || '').trim().toUpperCase();
-  const to = String(input.to || '').trim().toUpperCase();
-  if (!/^[A-Z0-9][A-Z0-9-]{0,15}$/.test(from) || !/^[A-Z0-9][A-Z0-9-]{0,15}$/.test(to)) {
-    throw badRequest('编号前缀只能使用大写字母、数字和短横线');
-  }
-  await assertUniqueCodeTypeName(db, name, id);
-  const [prefixes, areas] = await Promise.all([
-    db('prefixes').select('id', 'prefix'),
-    db('areas').select('id', 'name'),
-  ]);
-  if (!prefixes.some((p) => String(p.prefix).toUpperCase().startsWith(`${from}-`))) {
-    throw badRequest(`系统中没有以 ${from}- 开头的编号前缀，请先在“编号前缀”中新增`);
-  }
-  let changed = 0;
-  await db.transaction(async (trx) => {
-    for (const prefix of prefixes) {
-      const value = String(prefix.prefix).toUpperCase();
-      if (!value.startsWith(from)) continue;
-      const next = `${to}${value.slice(from.length)}`;
-      await trx('prefixes').where({ id: prefix.id }).update({ prefix: next, updated_at: dbDate() });
-      changed += 1;
-    }
-    await trx('code_types').where({ id }).update({ name, updated_at: dbDate() });
-    // 区域名称同样承载内部编号前缀（如“办公8楼”），按同样的字母映射处理。
-    for (const area of areas) {
-      const next = renameCodeInName(area.name, from, to);
-      if (next !== area.name) await trx('areas').where({ id: area.id }).update({ name: next, updated_at: dbDate() });
-    }
-  });
-  const result = await listCodeTypes(db, { withCounts: true });
-  return { codeType: result.find((t) => t.id === Number(id)), renamedPrefixes: changed };
-}
-
-// 只替换名称中“编号格式（字母-数字…）”里的前缀字母，不碰普通词句。
-export function renameCodeInName(name, from, to) {
-  const escape = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(^|[^A-Z0-9])${escape(from)}(?=[A-Z0-9-]*-\\d)`, 'g');
-  return String(name).replace(re, (match, lead) => `${lead}${to}`);
-}
-
-export async function deleteCodeType(db, id) {
-  const existing = await db('code_types').where({ id }).first();
-  if (!existing) throw notFound('编号类型不存在');
-  const total = await db('code_types').count({ c: '*' }).first();
-  if (Number(total.c) <= 1) throw conflict('至少需要保留一个编号类型', 'CODE_TYPE_LAST');
-  const used = await db('assets').where({ code_type_id: id }).count({ c: '*' }).first();
-  if (Number(used.c) > 0) {
-    throw conflict(
-      `该编号类型已被 ${used.c} 台资产使用（含已软删除资产），不能删除。可将其停用，停用后不会出现在新建/导入选项中。`,
-      'CODE_TYPE_IN_USE',
-      { assetCount: Number(used.c) },
-    );
-  }
-  await db('code_types').where({ id }).delete();
-  return { deleted: true };
-}
-
 export function mapPrefix(row) {
   const seq = String(Number(row.next_seq)).padStart(Number(row.pad_width), '0');
   return {
@@ -644,6 +502,25 @@ function normalizeOptions(dataType, options) {
   return JSON.stringify(list);
 }
 
+// 关联资产字段的配置校验：refAssetTypeId 指向目标资产类型，refFieldKey 指向取值来源
+// （internal_code / finance_code，或目标类型某个扩展字段的 field_key）。
+async function normalizeRefConfig(db, { refAssetTypeId, refFieldKey }) {
+  if (refAssetTypeId === undefined && refFieldKey === undefined) return null;
+  if (refAssetTypeId == null || refAssetTypeId === '' || refFieldKey == null || refFieldKey === '') {
+    return { ref_asset_type_id: null, ref_field_key: null };
+  }
+  const typeId = Number(refAssetTypeId);
+  if (!Number.isInteger(typeId) || typeId <= 0) throw badRequest('关联资产类型无效');
+  const type = await db('asset_types').where({ id: typeId }).first();
+  if (!type) throw badRequest('关联资产类型不存在');
+  const key = String(refFieldKey).trim();
+  if (key !== 'internal_code' && key !== 'finance_code') {
+    const field = await db('field_definitions').where({ field_key: key }).first();
+    if (!field) throw badRequest(`关联取值字段“${key}”不存在`);
+  }
+  return { ref_asset_type_id: typeId, ref_field_key: key };
+}
+
 export async function createField(db, input) {
   const key = String(input.key || '').trim().toLowerCase();
   if (!FIELD_KEY_RE.test(key)) throw badRequest('字段标识必须以小写字母开头，仅允许小写字母、数字和下划线（2-64 位）');
@@ -655,12 +532,14 @@ export async function createField(db, input) {
   if (dup) throw conflict('字段标识已存在', 'FIELD_EXISTS');
   const labelDup = await db('field_definitions').whereRaw('LOWER(label) = ?', [label.toLowerCase()]).first();
   if (labelDup) throw conflict('字段名称已存在', 'FIELD_LABEL_EXISTS');
+  const ref = await normalizeRefConfig(db, input);
   const [id] = await db('field_definitions').insert({
     field_key: key,
     label,
     data_type: dataType,
     options_json: normalizeOptions(dataType, input.options),
     is_active: input.isActive ?? true,
+    ...(ref || {}),
   });
   return mapField(await db('field_definitions').where({ id }).first());
 }
@@ -679,10 +558,10 @@ export async function updateField(db, id, input) {
     if (labelDup) throw conflict('字段名称已存在', 'FIELD_LABEL_EXISTS');
     patch.label = label;
   }
+  const ref = await normalizeRefConfig(db, input);
+  const changingRef = ref !== null;
   if (input.dataType !== undefined && input.dataType !== existing.data_type) {
     if (!FIELD_TYPES.has(input.dataType)) throw badRequest('不支持的字段类型');
-    const used = await db('asset_field_values').where({ field_definition_id: id }).count({ c: '*' }).first();
-    if (Number(used.c) > 0) throw conflict('字段已有资产数据，不能修改数据类型', 'FIELD_IN_USE');
     let oldOptions = [];
     try { oldOptions = existing.options_json ? JSON.parse(existing.options_json) : []; } catch { oldOptions = []; }
     patch.data_type = input.dataType;
@@ -691,6 +570,16 @@ export async function updateField(db, id, input) {
     patch.options_json = normalizeOptions(input.dataType || existing.data_type, input.options);
   }
   if (input.isActive !== undefined) patch.is_active = input.isActive;
+  // 先统计一次数据量：修改关联设置与修改数据类型同样需要“无数据”前提。
+  const usedRows = await db('asset_field_values').where({ field_definition_id: id }).count({ c: '*' }).first();
+  const usedCount = Number(usedRows.c);
+  if (changingRef && usedCount > 0) {
+    throw conflict('字段已有资产数据，不能修改关联设置', 'FIELD_IN_USE');
+  }
+  if (patch.data_type && usedCount > 0) {
+    throw conflict('字段已有资产数据，不能修改数据类型', 'FIELD_IN_USE');
+  }
+  if (changingRef) Object.assign(patch, ref);
   await db('field_definitions').where({ id }).update(patch);
   return mapField(await db('field_definitions').where({ id }).first());
 }
@@ -718,6 +607,7 @@ export async function getTypeTemplate(db, typeId) {
     .orderBy([{ column: 't.sort_order' }, { column: 'f.id' }])
     .select(
       'f.id', 'f.field_key', 'f.label', 'f.data_type', 'f.options_json', 'f.is_active',
+      'f.ref_asset_type_id', 'f.ref_field_key',
       't.required', 't.show_in_list', 't.sort_order as t_sort_order',
     ).where('f.is_active', true);
   return rows.map(mapField);
@@ -730,6 +620,7 @@ export async function listAllTemplates(db) {
     .orderBy([{ column: 't.asset_type_id' }, { column: 't.sort_order' }, { column: 'f.id' }])
     .select(
       't.asset_type_id', 'f.id', 'f.field_key', 'f.label', 'f.data_type', 'f.options_json',
+      'f.ref_asset_type_id', 'f.ref_field_key',
       't.required', 't.show_in_list', 't.sort_order as t_sort_order',
     );
   return rows.map((row) => ({

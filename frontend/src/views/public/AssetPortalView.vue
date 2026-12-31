@@ -230,7 +230,6 @@ const filters = ref({
   departmentId: null,
   areaId: null,
   locationId: null,
-  codeTypeIds: [],
 });
 // 从平面图房间跳转过来时带上 locationId / areaId 直接筛选。
 for (const key of ['locationId', 'areaId']) {
@@ -243,8 +242,7 @@ const hasFilters = computed(() =>
   filters.value.typeIds.length > 0 ||
   filters.value.departmentId != null ||
   filters.value.areaId != null ||
-  filters.value.locationId != null ||
-  filters.value.codeTypeIds.length > 0,
+  filters.value.locationId != null
 );
 
 const rows = ref([]);
