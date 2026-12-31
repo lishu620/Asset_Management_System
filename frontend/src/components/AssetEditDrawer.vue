@@ -555,7 +555,7 @@ const rules = computed(() => ({
     ? [
         { required: true, message: '请输入内部编号', trigger: 'blur' },
         {
-          pattern: /^[A-Z0-9_.\/()（）\u4e00-\u9fa5]{1,64}$/,
+          pattern: /^[A-Z0-9_.\-/()（）\u4e00-\u9fa5]{1,64}$/,
           message: '1-64 位，可含字母、数字、下划线、中划线、点、斜杠、括号和中文，不能有空格',
           trigger: 'blur',
         },
